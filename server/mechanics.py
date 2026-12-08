@@ -18,7 +18,7 @@ PARTY_NUMBERS = {
     "ac", "gold", "silver", "level", "speed", "spell_dc", "xp", "initiative_bonus", "spell_attack",
     "temp_hp", *RESOURCES, *("max_" + field for field in RESOURCES),
 }
-PARTY_TEXT = {"status", "inspiration_die"}
+PARTY_TEXT = {"status", "location", "inspiration_die"}
 PARTY_SIGNED = {"initiative_bonus", "spell_attack"}
 SCENE_TEXT = {"location", "time", "weather", "description", "background_prompt", "next_actor"}
 SCENE_ROSTERS = ("prisoners", "initiative", "enemies")
@@ -73,7 +73,8 @@ def mechanics_contract(state):
         "path_forms": {
             "party[index].field": {
                 "integer_fields": sorted(PARTY_NUMBERS), "signed": sorted(PARTY_SIGNED),
-                "text_fields": sorted(PARTY_TEXT), "existing_indices": len(state["party"]),
+                "boolean_fields": ["accompanying"], "text_fields": sorted(PARTY_TEXT),
+                "existing_indices": len(state["party"]),
             },
             "scene.field": {
                 "text_fields": sorted(SCENE_TEXT - {"time"}), "in_combat": "boolean", "round": "integer",
@@ -193,10 +194,13 @@ def check_value(path, value, report):
         elif field in PARTY_NUMBERS:
             check_number(value, path, report, -30 if field in PARTY_SIGNED else 0,
                          MAX_PARTY_XP if field == "xp" else 10000)
+        elif field == "accompanying":
+            if type(value) is not bool:
+                report(path, "wrong_type", f"收到{value_kind(value)}", "布尔值 true 或 false")
         elif field in PARTY_TEXT:
             check_text(value, path, report)
         else:
-            report(path, "forbidden_field", "该队伍字段不可编辑", expected_fields(PARTY_NUMBERS | PARTY_TEXT))
+            report(path, "forbidden_field", "该队伍字段不可编辑", expected_fields(PARTY_NUMBERS | PARTY_TEXT | {"accompanying"}))
     elif root != "scene":
         report(path, "forbidden_root", "该状态分区不可编辑", "party、scene 或 inventory")
     elif len(rest) == 1 and field in SCENE_FIELDS:

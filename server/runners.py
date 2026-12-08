@@ -82,6 +82,8 @@ RESOLVE_SCHEMA = _object(
 )
 RECONCILE_SCHEMA = _object(
     scene_description=STRING,
+    party_updates=_array(_object(id=STRING, accompanying={"type": "boolean"}, status=STRING,
+                                 location=STRING, public_quote=STRING)),
     map_positions=_array(_object(id=STRING, name=STRING, faction={"type": "string", "enum": ["self", "ally", "enemy", "neutral"]},
                                  label=STRING)),
     elapsed_seconds={"type": ["integer", "null"]},
@@ -189,6 +191,8 @@ hard_constraints 只列硬边界及保密要求；秘密用“身份尚未查明
 state 为回合开始状态。changes 每项是从 state 根到
 目标字段的 path，以及编码为字符串的完整 JSON 值 value_json。使用绝对新值。
 只使用 editable_mechanics 中允许的路径和类型；列表下标使用从 0 开始的整数。
+队友已离队、留守、分头行动或独自前往别处时，将 party[index].accompanying 设为 false，
+同步填写当前 status 和实际 location。重新汇合随行时设为 true，更新 status，清空固定 location 以随队移动。
 例如改动有效的 HP 字段时可写 {"path":["party",0,"hp"],"value_json":"17"}。
 scene.evidence 只接受整个字符串列表，禁止逐项补丁、数字下标和追加符号。增减物证时，
 复制 state.scene.evidence 的原有项目，再做必要增删并提交完整新数组，例如
@@ -1010,7 +1014,7 @@ class MockRunner:
             await asyncio.sleep(0.018)
 
     async def reconcile(self, state, context, action, bubbles):
-        return {"clues": [], "npcs": [], "map_positions": [], "memory_note": ""}
+        return {"clues": [], "npcs": [], "memory_note": ""}
 
 
 class Runner:
@@ -1140,9 +1144,14 @@ quest_updates 的 previous 精确匹配已有任务，replacement 为剩余问�
 clue_updates 精确复制旧 previous_title 与 previous_text；只填写剩余问题及确认事实，完全解决时 title、text 均填空。
 新增独立线索的两个 previous 字段均填空，新 title 和 text 均须填写。
 现场有实质变化时 scene_description 填更新后的当前现场（最多 1200 字），保留仍有效的信息，否则填空。
-map_positions 仅记录正文已确认进入、离开当前小地点或显著移动的人物，无变化返回 []。使用公开档案或本轮
-新增 NPC 的准确 id 和 name、阵营 self/ally/enemy/neutral，以及可据图定位的简短站位 label（如“吧台外侧”
-或“长艇旁的栈桥上”）。离场时 label 填“已离场”。提及远方人物不算在场。
+若正文确认队友离队、留守、分头行动或重新汇合，使用 party_updates 按原 id 同步
+party[index].accompanying（离开为 false，恢复同行为 true）、当前 status 和 location。
+随队移动时 location 填空；留守时填写实际地点。仅处理本轮实际改变的队友，
+public_quote 须指认本人或出自本人发言。计划和转述不算变动，无变动时返回空数组。
+map_positions 每轮列出本轮结束时仍在当前小地点的完整在场名单。结合 current_map_positions、队友状态、
+现场俘虏和敌人及本轮正文判断。保留仍在场且未移动的人物及其原站位 label。已离开、被押走、返回别处
+或仅被提及的人物一律省略；现场确实无人时才返回 []。使用公开档案、现场名单或本轮新增 NPC 的准确
+id 和 name、阵营 self/ally/enemy/neutral，以及可据图定位的简短 label（如“吧台外侧”）；未知站位填空。
 elapsed_seconds 是从本轮开始起的总耗时。非战斗中，正文跨度与初估明显不同时可给出校准后的非负整数和
 非空公开 time_reason（最多 300 字）；否则返回 null 和空字符串。战斗沿用规则计时。
 对人物进展使用 npcs。已有 NPC 原样复制 state.npcs 中的 id 和 name，使用本人气泡或正文直接提到
@@ -1150,7 +1159,7 @@ elapsed_seconds 是从本轮开始起的总耗时。非战斗中，正文跨度�
 未发言时优先用 scene_cast 中的稳定 id 和 name，且摘录必须明确指认本人。全新人物未发言
 且不在 scene_cast 时，摘录必须包含公开全名，使用简短且未占用的英文 id。不要给只被提及
 而未实际登场、没有具名或无法确认身份的人新建人物档案。
-严禁新增同名条目或更新队友。只填写本轮获确认且公开的字段，其他字段用空字符串表示保留原值。
+npcs 严禁新增同名条目或更新队友。只填写本轮获确认且公开的字段，其他字段用空字符串表示保留原值。
 简介 description、外貌 appearance 和备注 notes 填写更新后的完整字段，保留仍有效的已知内容。
 约定要写清相关方和实际同意的事项。登场、寒暄、争吵或一时的情绪都不足以改变 attitude。
 对持续有效的地点或世界事实使用 world_updates；对势力本身的进展使用 factions_updates。
@@ -1167,7 +1176,7 @@ elapsed_seconds 是从本轮开始起的总耗时。非战斗中，正文跨度�
         resolution = context.get("resolution", {})
         archive_state = {"quests": state["quests"]}
         for key, fields in (
-            ("party", ("id", "name")),
+            ("party", ("id", "name", "location", "status", "accompanying")),
             ("npcs", ("id", "name", "role", "location", "attitude", "description", "appearance", "notes")),
             ("clues", ("title", "text")),
             ("world", ("title", "text")),

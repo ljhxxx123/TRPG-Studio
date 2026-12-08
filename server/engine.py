@@ -122,6 +122,20 @@ def merge_soft_state(state, changes, bubbles):
             elif not matches and values.get(required):
                 state.setdefault(kind, []).append({key: label, **values})
 
+    members = {member["id"]: member for member in state.get("party", [])[1:]}
+    for update in supported_updates(changes, "party_updates", bubbles):
+        member = members.get(update.get("id"))
+        accompanying = update.get("accompanying")
+        status, location = update.get("status"), update.get("location")
+        if (member is None or type(accompanying) is not bool
+                or not all(isinstance(text, str) and len(text) <= 4000 for text in (status, location))
+                or not status.strip()):
+            continue
+        quote = update["public_quote"]
+        if any(quote in bubble["text"] and (bubble.get("speaker_id") == member["id"] or member["name"] in quote)
+               for bubble in bubbles):
+            member.update(accompanying=accompanying, status=status.strip(), location=location.strip())
+
     merge_map_positions(state, changes.get("map_positions"))
 
 
@@ -625,6 +639,18 @@ class Engine:
                 job["completed_bubbles"] = bubbles
             self.phase(job, "saving")
             post_state = deepcopy(ruled)
+            if job["regenerate"]:
+                # Retain subsequent character upgrades while replaying this turn's assignments.
+                members = self.store.latest()["post_state"]["party"]
+                by_id = {actor["id"]: actor for actor in ruled["party"]}
+                for member in members:
+                    if member["id"] in by_id:
+                        for field in ("accompanying", "status", "location"):
+                            if field in by_id[member["id"]]:
+                                member[field] = by_id[member["id"]][field]
+                            else:
+                                member.pop(field, None)
+                post_state["party"] = members
             timing = None
             memory_note = None
             if is_ic:
@@ -642,8 +668,6 @@ class Engine:
                 note = changes.get("memory_note") or job["resolution"].get("summary", "")
                 note = note.strip()
                 memory_note = note[:2500]
-            if job["regenerate"]:
-                post_state["party"] = self.store.latest()["post_state"]["party"]
             record = {
                 **{key: job[key] for key in (
                     "id", "request_id", "mode", "text", "rolls", "pre_state", "resolution", "preset"

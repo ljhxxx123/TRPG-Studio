@@ -11,7 +11,8 @@ from unittest.mock import AsyncMock, patch
 from PIL import Image
 
 from server.engine import merge_soft_state
-from server.maps import build_map_view, resolve_location_key
+from server.maps import build_map_view, campaign_pin, local_cast, resolve_location_key
+from server.mechanics import MechanicsOutputError, apply_mechanics, mechanics_contract
 from server.media import MediaManager
 
 
@@ -65,6 +66,59 @@ class MapTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(expected, ids)
             self.assertNotIn(absent, ids)
 
+    def test_companion_view_uses_current_assignment_and_preserves_profiles(self):
+        member = self.state["party"][1]
+        local = self.state["scene"]["location"]
+        for campaign in (None, "imported"):
+            self.state["campaign_id"] = campaign
+            for fields in ({"status": "留守货栈"}, {"status": "已离队"}, {"status": "分头行动"},
+                           {"status": "独自前往营地"}, {"status": "已离开"}, {"status": "在别处看押俘虏"},
+                           {"status": "位于异地货栈", "accompanying": True},
+                           {"location": "异地货栈", "accompanying": True}, {"accompanying": False},
+                           {"accompanying": True, "location": local, "status": "驻守此地"}):
+                with self.subTest(campaign=campaign, fields=fields):
+                    state = deepcopy(self.state)
+                    state["party"][1].update(fields)
+                    original = deepcopy(state)
+                    sheet = build_map_view(state, self.media)["local"]
+                    self.assertNotIn(member["id"], sheet["accompanying_ids"])
+                    self.assertEqual(state, original)
+                    self.assertIn(member["name"], [actor["name"] for actor in state["party"]])
+                    if fields.get("location") == local:
+                        self.assertIn(member["id"], [actor["id"] for actor in sheet["tokens"]])
+
+    def test_confirmed_reunion_overrides_previous_roster_and_departure_marker(self):
+        member = self.state["party"][1]
+        key = campaign_pin(self.state)["id"]
+        self.state["map"] = {"roster_pin": key, "local_tokens": {key: {}}}
+        self.assertNotIn(member["id"], self.view()["local"]["accompanying_ids"])
+        member.update(accompanying=False, location="值守处", status="留守")
+        quote = member["name"] + "已归队。"
+        update = dict(id=member["id"], accompanying=True, location="", status="随队", public_quote=quote)
+        merge_soft_state(self.state, {"party_updates": [update]}, [])
+        self.assertFalse(member["accompanying"])
+        merge_soft_state(self.state, {"party_updates": [update]}, [{"speaker_id": "dm", "text": quote}])
+        for roster in ({}, {member["id"]: {"label": "已离场"}}):
+            self.state["map"]["local_tokens"][key] = roster
+            sheet = self.view()["local"]
+            self.assertEqual(sheet["accompanying_ids"], [member["id"]])
+            self.assertIn(member["id"], [actor["id"] for actor in sheet["tokens"]])
+
+    def test_companion_mechanics_types_and_contract(self):
+        contract = mechanics_contract(self.state)["path_forms"]["party[index].field"]
+        self.assertIn("accompanying", contract["boolean_fields"])
+        self.assertIn("location", contract["text_fields"])
+        for field, valid, invalid in (("accompanying", [True, False], [0, 1, "false", None]),
+                                      ("location", ["货栈", ""], [True, 1, [], None])):
+            path = ["party", 1, field]
+            for value in valid:
+                state = apply_mechanics(self.state, {"changes": [{"path": path, "value": value}]})
+                self.assertEqual(state["party"][1][field], value)
+            for value in invalid:
+                with self.subTest(field=field, value=value), self.assertRaises(MechanicsOutputError) as error:
+                    apply_mechanics(self.state, {"changes": [{"path": path, "value": value}]})
+                self.assertEqual(error.exception.diagnostics[0]["code"], "wrong_type")
+
     def test_unlocked_pins_use_only_public_fields(self):
         self.state.update(private={"summary": "白石铸钟坊内有金库"}, quests=["拜访书龙书店"],
                           world=[{"text": "黑杖塔", "hidden": True}, {"gm_notes": "偏斜龙酒馆"}])
@@ -99,19 +153,87 @@ class MapTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("painter", [t["id"] for t in local["tokens"]])
 
     def test_merge_valid_positions_only_and_departures(self):
-        row = dict(id="away", name="杜尔南", faction="ally", x=41, y=55, label="桥头", hp=100)
+        row = dict(id="smith", name="铁匠", faction="ally", x=41, y=55, label="桥头", hp=100)
         merge_soft_state(self.state, {"map_positions": [row, {**row, "x": True}, {**row, "y": 91},
                          {**row, "name": "冒名"}, {**row, "id": "unknown"}, {**row, "faction": "other"}]}, [])
-        key = resolve_location_key(self.state["scene"])
+        key = campaign_pin(self.state)["id"]
         saved = self.state["map"]["local_tokens"][key]
-        self.assertEqual(saved, {"away": dict(x=41, y=55, label="桥头", faction="ally")})
-        actor = next(t for t in self.view()["local"]["tokens"] if t["id"] == "away")
+        self.assertEqual(saved, {"smith": dict(x=41, y=55, label="桥头", faction="ally")})
+        actor = next(t for t in self.view()["local"]["tokens"] if t["id"] == "smith")
         self.assertEqual((actor["x"], actor["y"], actor["label"]), (41, 55, "桥头"))
-        saved["away"].update(x=-15, y=200)
-        actor = next(t for t in self.view()["local"]["tokens"] if t["id"] == "away")
+        saved["smith"].update(x=-15, y=200)
+        actor = next(t for t in self.view()["local"]["tokens"] if t["id"] == "smith")
         self.assertEqual((actor["x"], actor["y"]), (10, 90))
         merge_soft_state(self.state, {"map_positions": [{**row, "label": "已离场"}]}, [])
-        self.assertNotIn("away", [t["id"] for t in self.view()["local"]["tokens"]])
+        self.assertNotIn("smith", [t["id"] for t in self.view()["local"]["tokens"]])
+
+    def test_location_and_party_assignment_override_old_markers(self):
+        member = self.state["party"][1]
+        pin = campaign_pin(self.state)
+        old = dict(x=25, y=35, label="桥头", faction="ally")
+        self.state["map"] = {"local_tokens": {pin["id"]: {"smith": old, member["id"]: old}}}
+        self.assertTrue({"smith", member["id"]} <= {t["id"] for t in local_cast(self.state, pin)})
+        self.state["npcs"][0]["location"] = "呵欠门酒馆"
+        for fields in ({"status": "留守营地"}, {"status": "离队"}, {"location": "呵欠门酒馆"}):
+            with self.subTest(fields=fields):
+                member.update(fields)
+                ids = {t["id"] for t in self.view()["local"]["tokens"]}
+                self.assertTrue({"smith", member["id"]}.isdisjoint(ids))
+                member.pop(next(iter(fields)))
+
+        # Imported campaigns use their own pin names and the same absence checks.
+        self.state["campaign_id"] = "test-campaign"
+        member["status"] = "离队"
+        pin = campaign_pin(self.state)
+        self.state["map"]["local_tokens"][pin["id"]] = {member["id"]: old}
+        self.assertNotIn(member["id"], {t["id"] for t in local_cast(self.state, pin)})
+
+    def test_reconcile_confirms_a_returning_npc_without_location_or_prose(self):
+        smith = self.state["npcs"][0]
+        self.state["scene"]["description"] = ""
+        pin = campaign_pin(self.state)
+        self.state["map"] = {"local_tokens": {pin["id"]: {"smith": {"label": "已离场"}}}}
+        row = dict(id=smith["id"], name=smith["name"], faction="ally", label="")
+        merge_soft_state(self.state, {"map_positions": [row]}, [])
+        token, = local_cast(self.state, pin)
+        self.assertEqual((token["id"], token["label"]), ("smith", ""))
+        merge_soft_state(self.state, {"map_positions": []}, [])
+        self.assertEqual(local_cast(self.state, pin), [])
+
+    def test_removed_encounter_actors_do_not_survive_as_saved_npcs(self):
+        self.state["npcs"].append({"id": "foe", "name": "伏兵"})
+        pin = campaign_pin(self.state)
+        roster = local_cast(self.state, pin)
+        merge_soft_state(self.state, {"map_positions": roster}, [])
+        self.assertTrue({"boss", "foe"} <= {t["id"] for t in self.view()["local"]["tokens"]})
+        self.state["scene"].update(prisoners=[], enemies=[])
+        self.assertTrue({"boss", "foe"}.isdisjoint(t["id"] for t in self.view()["local"]["tokens"]))
+        self.state["npcs"][-1]["location"] = pin["name"]
+        self.assertIn("foe", {t["id"] for t in local_cast(self.state, pin)})
+
+    def test_complete_roster_prunes_only_this_pin_and_preserves_markers(self):
+        pin = campaign_pin(self.state)
+        roster = local_cast(self.state, pin)
+        for row in roster:
+            row.update(x=41, y=55, label="桥头")
+        merge_soft_state(self.state, {"map_positions": roster}, [])
+        pins = self.state["map"]["local_tokens"]
+        pins["other"] = {"visitor": {"x": 10, "y": 10}}
+        self.state["npcs"][2]["location"] = "呵欠门酒馆"
+        self.state["scene"].update(prisoners=[], enemies=[])
+        # The smith is omitted despite still being mentioned in old scene prose.
+        keep = self.state["party"][1]
+        rows = [dict(id=keep["id"], name=keep["name"], label="", faction="self"),
+                dict(id="guard", name="警卫", label="桥头", faction="neutral")]
+        merge_soft_state(self.state, {"map_positions": rows}, [])
+        self.assertEqual(pins[pin["id"]], {keep["id"]: dict(x=41, y=55, label="桥头", faction="self")})
+        token, = self.view()["local"]["tokens"]
+        self.assertEqual((token["id"], token["x"], token["y"]), (keep["id"], 41, 55))
+        merge_soft_state(self.state, {}, [])
+        self.assertIn(keep["id"], pins[pin["id"]])
+        merge_soft_state(self.state, {"map_positions": []}, [])
+        self.assertEqual(pins, {pin["id"]: {}, "other": {"visitor": {"x": 10, "y": 10}}})
+        self.assertEqual(self.view()["local"]["tokens"], [])
 
     async def test_bundled_cache_force_override_and_event(self):
         source = self.source / "maps" / "world_waterdeep.svg"
@@ -205,9 +327,9 @@ class MapTests(unittest.IsolatedAsyncioTestCase):
         images.mkdir(parents=True)
         for key in ("world_waterdeep", local_key):
             Image.new("RGB", (36, 24)).save(images / f"{key}.png")
-        merge_soft_state(self.state, {"map_positions": [
-            dict(id="luten", name="露弦", faction="self", label="旧桥头", x=10, y=90),
-        ]}, [])
+        roster = local_cast(self.state, campaign_pin(self.state))
+        next(row for row in roster if row["id"] == self.state["party"][0]["id"]).update(x=10, y=90, label="旧桥头")
+        merge_soft_state(self.state, {"map_positions": roster}, [])
         self.assertIsNone(self.view()["world"]["party_x"])
         self.assertTrue(all(t["x"] is None for t in self.view()["local"]["tokens"]))
 
@@ -227,9 +349,9 @@ class MapTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((world["party_x"], world["party_y"]), (current["x"], current["y"]))
             self.assertEqual(self.view()["local"]["tokens"][0]["x"], 42)
 
-            merge_soft_state(self.state, {"map_positions": [
-                dict(id="luten", name="露弦", faction="self", label="长艇旁"),
-            ]}, [])
+            roster = local_cast(self.state, campaign_pin(self.state))
+            next(row for row in roster if row["id"] == self.state["party"][0]["id"]).update(label="长艇旁")
+            merge_soft_state(self.state, {"map_positions": roster}, [])
             tokens = {t["id"]: t for t in self.view()["local"]["tokens"]}
             self.assertIsNone(tokens["luten"]["x"])
             self.assertEqual(tokens["tarka"]["x"], 42)

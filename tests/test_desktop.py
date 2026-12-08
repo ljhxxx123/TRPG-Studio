@@ -140,6 +140,7 @@ class DesktopTests(unittest.TestCase):
                 guilib = MagicMock()
                 guilib.initialize.return_value.renderer = "edgechromium"
                 window = webview.create_window.return_value
+                window.native.Invoke.side_effect = lambda callback: callback()
                 loaded_event = window.events.loaded
                 closed_event = window.events.closed
 
@@ -153,8 +154,11 @@ class DesktopTests(unittest.TestCase):
                     watch()
 
                 webview.start.side_effect = start
-                with patch.dict(sys.modules, {"webview": webview, "webview.guilib": guilib}):
+                system = MagicMock(Action=lambda callback: callback)
+                with patch.dict(sys.modules, {"webview": webview, "webview.guilib": guilib, "System": system}):
                     desktop.run_webview("http://127.0.0.1:8765/", ready)
+                self.assertIs(webview.create_window.call_args.kwargs["text_select"], True)
+                self.assertIs(window.native.webview.CoreWebView2.Settings.AreDefaultContextMenusEnabled, True)
                 window.show.assert_called_once_with()
                 self.assertEqual(window.destroy.call_count, 0 if manual else 1)
 

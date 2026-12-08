@@ -13,10 +13,11 @@
   --serif: "Noto Serif SC", "Songti SC", SimSun, Georgia, serif;
 }
 * { box-sizing: border-box; }
-body { margin: 0; }
+body { margin: 0; user-select: text; }
 button, input, textarea, select { font: inherit; }
 button, a { -webkit-tap-highlight-color: transparent; }
-button { color: inherit; cursor: pointer; }
+button { color: inherit; cursor: pointer; user-select: none; }
+.roster-row, .prisoner-grid > button { user-select: text; cursor: text; }
 button:disabled { cursor: default; opacity: .46; }
 button:focus-visible, a:focus-visible, summary:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
 a { color: var(--gold-bright); }
@@ -246,6 +247,7 @@ textarea::placeholder { color: #9e9091; }
 .trained { margin-left: 4px; color: #b2d5c7; font-size: 10px; white-space: nowrap; }
 .portrait-tools > a { display: grid; justify-items: start; gap: 6px; width: fit-content; font-size: 13px; }
 .portrait-tools img { max-width: 100%; max-height: 40dvh; object-fit: contain; border-radius: 8px; }
+.archive-location { display: block; font-weight: normal; overflow-wrap: anywhere; }
 .archive-content summary button.avatar { margin: 0; }
 @media (max-width: 580px) {
   .modal-scrim:has(.dossier) { padding: 8px; }

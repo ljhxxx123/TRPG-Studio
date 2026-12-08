@@ -24,12 +24,19 @@ def run_webview(url, ready_file):
     if initialize("edgechromium").renderer != "edgechromium":
         raise RuntimeError("Microsoft Edge WebView2 is unavailable.")
     window = webview.create_window(
-        "TRPG Studio", url, width=1440, height=920, min_size=(960, 640), hidden=True,
+        "TRPG Studio", url, width=1440, height=920, min_size=(960, 640), hidden=True, text_select=True,
     )
     closed = Event()
 
+    def enable_copy_menu():
+        # WebView2 settings must be accessed on the WinForms UI thread.
+        window.native.webview.CoreWebView2.Settings.AreDefaultContextMenusEnabled = True
+
     def on_loaded():
         if not ready_file.exists():
+            from System import Action
+
+            window.native.Invoke(Action(enable_copy_menu))
             ready_file.touch()
             window.show()
 

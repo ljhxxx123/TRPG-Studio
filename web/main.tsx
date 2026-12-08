@@ -5,6 +5,7 @@ import {
   Heart, ImagePlus, Landmark, LibraryBig, Map as MapIcon, MapPin, Moon, Package, RotateCcw, ScrollText, Settings2, Shield, Users, Waves, X,
 } from "lucide-react";
 import {Atlas, type AtlasView, type MapKind} from "./Atlas";
+import {partyArchive} from "./partyArchive";
 import AppControls from "./AppControls";
 import ImportCenter from "./ImportCenter";
 import ModelSettings from "./ModelSettings";
@@ -720,7 +721,7 @@ function App() {
   const phaseLabel = Object.hasOwn({adjudicating: 1, narrating: 1, saving: 1}, phase)
     ? ({adjudicating: "规则裁决中", narrating: pending?.mode === "ooc" ? "场外回答中" : "叙事中", saving: "同步存档中"} as Record<string, string>)[phase]
     : outgoing ? "正在提交行动" : pending ? "存档等待恢复" : "等待行动";
-  const companions = party.filter(person => person.id !== leader?.id);
+  const {companions, people} = partyArchive(party, npcs, data.map.local.accompanying_ids);
   const atlas = (expanded = false) => <Atlas map={data.map} kind={mapKind} selectKind={setMapKind} expanded={expanded}
     portrait={(id, name) => <Avatar id={id} name={name} assets={assets}/>} openActor={openActor} leader={leader}
     enlarge={() => setPanel("atlas")} close={() => wide ? setCollapsed(true) : setDrawer(false)}
@@ -793,6 +794,7 @@ function App() {
           </section>}
           <section className="card companion-list">
             <h2><Users size={15}/>同行者</h2>
+            {!companions.length && <small>暂无同行者</small>}
             {companions.map(person => <details key={person.id}>
               <summary><Avatar id={person.id} name={person.name} assets={assets} onClick={() => openActor(person)}/><span>{person.name}</span>
                 <small>{person.hp != null ? `${person.hp}/${person.max_hp}` : person.status}</small><ChevronDown size={13}/></summary>
@@ -820,10 +822,10 @@ function App() {
                 {clues?.map(({title, text}) => <details key={title}><summary>{title}<ChevronDown size={13}/></summary><p className="clue-text">{text}</p></details>)}
               </>}
               {tab === "inventory" && <ul>{inventory.map((item, index) => <li key={index}>{item}</li>)}</ul>}
-              {tab === "npcs" && npcs.map(person => <details key={person.id}><summary><Avatar id={person.id} name={person.name} assets={assets} onClick={() => openActor(person)}/>
-                <span>{person.name}</span><ChevronDown size={13}/></summary>
-                {[person.role, person.location, person.attitude].some(Boolean) &&
-                  <p>{[person.role, person.location, person.attitude].filter(Boolean).join(" · ")}</p>}
+              {tab === "npcs" && people.map(person => <details key={person.id}><summary><Avatar id={person.id} name={person.name} assets={assets} onClick={() => openActor(person)}/>
+                <span>{person.name}{(person.status || person.location) && <small className="archive-location">
+                  {[person.status, person.location].filter(Boolean).join(" · ")}</small>}</span><ChevronDown size={13}/></summary>
+                {(person.role || person.attitude) && <p>{[person.role, person.attitude].filter(Boolean).join(" · ")}</p>}
                 {person.description && <p>{person.description}</p>}
                 {person.appearance && <p>{person.appearance}</p>}
                 {person.notes && <p className="clue-text">{person.notes}</p>}
@@ -850,7 +852,8 @@ function App() {
             {encounterActors.length > 0 && <details className="prisoners">
               <summary><Shield size={15}/><span>现场记录</span><small>{[scene.prisoners?.length && `${scene.prisoners.length} 名俘虏`,
                 scene.enemies?.length && `${scene.enemies.length} 名敌人`].filter(Boolean).join(" · ")}</small><ChevronDown size={14}/></summary>
-              <div className="prisoner-grid">{encounterActors.map(person => <button key={person.id} onClick={() => openActor(person)}>
+              <div className="prisoner-grid">{encounterActors.map(person => <button key={person.id}
+                onClick={e => {if (!e.detail || window.getSelection()?.isCollapsed !== false) openActor(person);}}>
                 <b>{person.name}</b>{person.hp != null && <small>{person.hp}{person.max_hp != null && `/${person.max_hp}`} HP</small>}
                 {person.status && <span>{person.status}</span>}</button>)}</div>
               {scene.evidence?.length ? <ul>{scene.evidence.map(item => <li key={item}>{item}</li>)}</ul> : null}

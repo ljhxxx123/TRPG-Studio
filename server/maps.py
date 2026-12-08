@@ -122,12 +122,15 @@ def valid_coord(value):
 
 
 def merge_map_positions(state, updates):
-    if not isinstance(updates, list) or not updates:
+    if not isinstance(updates, list):
         return
     scene = state["scene"]
     known = {a["id"]: a["name"] for group in (scene.get("enemies", []), scene.get("prisoners", []),
              public_npcs(state), state.get("party", [])) for a in group if a.get("id") and a.get("name")}
-    key = campaign_pin(state)["id"]
+    pin = campaign_pin(state)
+    key = pin["id"]
+    saved = saved_tokens(state, key)
+    positions = {}
     for row in updates:
         if not isinstance(row, dict):
             continue
@@ -137,74 +140,126 @@ def merge_map_positions(state, updates):
         label, faction = row.get("label"), row.get("faction")
         if not isinstance(label, str) or len(label) > 48 or faction not in FACTIONS:
             continue
-        position = {"label": label, "faction": faction}
+        previous = saved.get(actor, {})
+        if previous.get("label") == "已离场":
+            previous = {}
+        position = {**previous, "label": label or previous.get("label", ""), "faction": faction}
+        # A fresh confirmation can place a former captive here as an ordinary NPC.
+        position.pop("encounter", None)
         # Older saves and callers may still supply schematic coordinates.
         if "x" in row or "y" in row:
             if not all(valid_coord(row.get(axis)) and 10 <= row[axis] <= 90 for axis in ("x", "y")):
                 continue
             position.update(x=row["x"], y=row["y"])
-        positions = state.setdefault("map", {}).setdefault("local_tokens", {}).setdefault(key, {})
         positions[actor] = position
+    if updates and not positions:
+        return  # An invalid response is not an empty roster.
+
+    entries, prisoners, enemies = local_actors(state, pin, positions)
+    for actor in list(positions):
+        if actor not in entries or positions[actor]["label"] == "已离场":
+            del positions[actor]
+        elif actor in prisoners or actor in enemies:
+            positions[actor]["encounter"] = True
+    atlas = state.setdefault("map", {})
+    atlas.setdefault("local_tokens", {})[key] = positions
+    atlas["roster_pin"] = key
 
 
-def party_present(actor, pin, description):
-    status = actor.get("status", "")
-    assigned = match_pin(status)
-    if assigned:
-        return assigned["id"] == pin["id"]
-    if actor.get("location"):
-        return located_at(actor["location"], pin)
-    if pin["name"] in status:
-        return True
-    if re.search("留守|驻守|留在|离队", status):
+SEPARATE_ASSIGNMENT = re.compile("留守|驻守|留在|离队|分头|独自前往|已离开|不再同行|不随队|(?:他处|别处|异地)看押|看押(?:他处|别处)")
+STATUS_LOCATION = re.compile(r"(?:位于|身处|目前在|所在地[：:])\s*([^，。；\n]+)[。]?")
+
+
+def travel_status(actor):
+    """An explicit flag or separate assignment takes precedence over legacy map evidence."""
+    if SEPARATE_ASSIGNMENT.search(actor.get("status") or ""):
         return False
-    return (not actor.get("location") or actor["name"].split("·")[0] in description
-            or bool(re.search("随队|同行|随行", status)))
+    return actor.get("accompanying")
+
+
+def party_present(actor, pin, description, *, custom=False):
+    location = (actor.get("location") or "").strip()
+    if location and not located_at(location, pin):
+        return False
+    status = (actor.get("status") or "").strip()
+    if address := STATUS_LOCATION.fullmatch(status):
+        return located_at(address[1], pin)
+    if not custom:
+        assigned = match_pin(status)
+        if assigned:
+            return assigned["id"] == pin["id"]
+    if location or pin["name"] in status:
+        return True  # A stationary party member can still be at this location.
+    travelling = travel_status(actor)
+    if travelling is not None:
+        return travelling
+    return True
 
 
 def located_at(location, pin):
-    if resolve_location_key({"location": location}) == pin["id"]:
+    if location.strip() == pin["name"] or resolve_location_key({"location": location}) == pin["id"]:
         return True
     # A profile may omit the ward prefix in a newly discovered address.
     return (pin["id"].startswith("local_") and location.strip() not in WARD_CENTERS
             and location.strip() in re.split(r"\s*[·・/]\s*", pin["name"]))
 
 
-def local_cast(state, pin, *, schematic=False):
+def local_actors(state, pin, roster):
+    """Use the full roster when available, and scene evidence alone for legacy saves."""
     scene = state.get("scene", {})
     description = scene.get("description", "")
-    entries = {}
-    leader = next((a["id"] for a in state.get("party", [])), None)
-    members = {a["id"] for a in state.get("party", [])}
-    saved = saved_tokens(state, pin["id"])
     npcs = public_npcs(state)
+    party = state.get("party", [])
+    custom = imported_campaign(state)
+    entries = {}
+    away = set()
     for actor in npcs:
         actor_id = actor["id"]
         location = actor.get("location")
-        if (actor_id in saved or actor["name"].split("·")[0] in description
-                or (location and located_at(location, pin))):
-            entries[actor_id] = actor
-    for actor in state.get("party", []):
-        present = (not actor.get("location") or actor["location"] == pin["name"]
-                   if imported_campaign(state) else party_present(actor, pin, description))
-        if present or actor["id"] in saved:
-            entries[actor["id"]] = actor
+        if location and not located_at(location, pin):
+            away.add(actor_id)
+            continue
+        if roster is None:
+            present = location or actor["name"].split("·")[0] in description
         else:
-            entries.pop(actor["id"], None)
+            present = actor_id in roster and (location or not roster[actor_id].get("encounter"))
+        if present:
+            entries[actor_id] = actor
+    for actor in party:
+        actor_id = actor["id"]
+        if party_present(actor, pin, description, custom=custom):
+            away.discard(actor_id)
+            if roster is None or actor_id in roster or travel_status(actor) is True:
+                entries[actor_id] = actor
+        else:
+            entries.pop(actor_id, None)
+            away.add(actor_id)
     prisoners, enemies = set(), set()
-    profiles = {a["id"]: a for a in (*npcs, *state.get("party", []))}
+    profiles = {a["id"]: a for a in (*npcs, *party)}
     for group, ids in (("prisoners", prisoners), ("enemies", enemies)):
         for actor in scene.get(group, []):
             actor_id = actor["id"]
+            if actor_id in away or (roster is not None and actor_id not in roster):
+                continue
             ids.add(actor_id)
             profile = profiles.get(actor_id, {})
             entries[actor_id] = {**profile, **entries.get(actor_id, {}), **actor,
                                  "name": profile.get("name") or actor.get("name") or actor_id}
+    return entries, prisoners, enemies
+
+
+def local_cast(state, pin, *, schematic=False):
+    saved = saved_tokens(state, pin["id"])
+    # Legacy positions are incremental and cannot establish who is present.
+    roster = saved if state.get("map", {}).get("roster_pin") == pin["id"] else None
+    entries, prisoners, enemies = local_actors(state, pin, roster)
+    leader = next((a["id"] for a in state.get("party", [])), None)
+    members = {a["id"] for a in state.get("party", [])}
     tokens = []
     for actor_id, actor in entries.items():
         pos = saved.get(actor_id, {})
         if (pos.get("label") == "已离场" and actor_id != leader
-                and actor_id not in enemies | prisoners):
+                and actor_id not in enemies | prisoners and travel_status(actor) is not True):
             continue
         captive = actor_id in prisoners and actor_id not in enemies
         attitude = actor.get("attitude", "")
@@ -277,6 +332,8 @@ def map_sheets(state, assets_maps):
     pins = []
     party_ids = {a["id"] for a in state.get("party", [])}
     present_ids = {t["id"] for t in tokens}
+    accompanying_ids = [actor["id"] for actor in state.get("party", [])[1:]
+                        if actor["id"] in present_ids and travel_status(actor) is not False]
     for site in sites:
         here = site["id"] == current["id"]
         if not (here or site.get("public") or any(alias in public for alias in site["aliases"])):
@@ -292,7 +349,7 @@ def map_sheets(state, assets_maps):
                           image_url=world_url, source=world_source, party_pin_id=current["id"],
                           party_x=current["x"], party_y=current["y"]),
             "local": dict(map_key=current["id"], title=current["name"], ward=current["ward"],
-                          image_url=local_url, source=local_source, tokens=tokens)}
+                          image_url=local_url, source=local_source, tokens=tokens, accompanying_ids=accompanying_ids)}
 
 
 def map_targets(kind, sheet):

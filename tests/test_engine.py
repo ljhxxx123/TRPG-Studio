@@ -146,6 +146,31 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.engine.snapshot()["map"], before["map"])
         self.assertEqual(self.engine.store.state(), before["state"])
 
+    async def test_departure_replays_on_regeneration_and_rewind(self):
+        member = dict(id="porter", name="搬运工", status="随队", accompanying=True)
+        self.engine.store.update_current_state(lambda state: state["party"].append(member))
+        self.runner.release.set()
+        self.runner.label = "搬运工留下值守。"
+        self.runner.reconcile = AsyncMock(return_value={"party_updates": [
+            dict(id="porter", accompanying=False, location="货栈", status="留守", public_quote=self.runner.label)]})
+        self.act()
+        await self.wait_turn()
+        departed = self.engine.snapshot()
+        self.assertEqual(departed["state"]["party"][1]["location"], "货栈")
+        self.assertNotIn("porter", departed["map"]["local"]["accompanying_ids"])
+        self.assertNotIn("accompanying_ids", self.engine.store.state())
+        self.assertEqual(departed["state"]["npcs"], [])
+
+        self.runner.label = "一行人继续前行。"
+        self.runner.reconcile = AsyncMock(return_value={})
+        self.dispatch("regenerate_narrative", turn_id=departed["turns"][-1]["id"])
+        await self.wait_turn()
+        replayed = self.engine.snapshot()
+        self.assertEqual(replayed["state"]["party"][1], member)
+        self.assertIn("porter", replayed["map"]["local"]["accompanying_ids"])
+        self.dispatch("rewind_turn", target_turn_id=0)
+        self.assertEqual(self.engine.snapshot()["state"]["party"][1], member)
+
     async def test_map_redraw_validates_even_offline(self):
         self.client.get_nowait()
         for options in ({"map_kind": []}, {"map_kind": "local", "custom_hint": "a" * 601},

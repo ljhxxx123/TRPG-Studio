@@ -8,7 +8,7 @@ type Pin = {id: string; name: string; ward: string; x: number | null; y: number 
 type Token = {id: string; name: string; faction: Faction; x: number | null; y: number | null; label: string; hp?: number; max_hp?: number; captive: boolean};
 export type AtlasView = {
   world: MapSheet & {pins: Pin[]; party_pin_id: string; party_x: number | null; party_y: number | null};
-  local: MapSheet & {ward: string; tokens: Token[]};
+  local: MapSheet & {ward: string; tokens: Token[]; accompanying_ids: string[]};
 };
 const factions = {self: "自军", ally: "友军", enemy: "敌军", neutral: "中立"};
 const sources = {bundled: "模组原图", generated: "AI 绘测", placeholder: "待绘制"};
@@ -100,7 +100,8 @@ export function Atlas({map, kind, selectKind, expanded, portrait, openActor, enl
     </div> : <><div className="atlas-legend">{Object.entries(factions).map(([id, name]) =>
       <span key={id} className={`faction-${id}`}><i/>{name}</span>)}</div>
       <div className="atlas-roster"><div className="roster-title"><Users size={14}/>在场人物<span>{map.local.tokens.length}</span></div>
-        {map.local.tokens.map(t => <button className={`roster-row faction-${t.faction}`} key={t.id} onClick={() => openActor(t)}>
+        {map.local.tokens.map(t => <button className={`roster-row faction-${t.faction}`} key={t.id}
+          onClick={e => {if (!e.detail || window.getSelection()?.isCollapsed !== false) openActor(t);}}>
           <i/><span>{t.name}</span>{t.captive && <Shield size={11} aria-label="已俘"/>}<small>{t.label}</small></button>)}</div>
     </>}
     <footer className="atlas-tools"><small>{sources[sheet.source]}</small>
