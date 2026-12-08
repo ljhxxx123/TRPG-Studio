@@ -1,0 +1,136 @@
+{
+  "id": "tarka",
+  "name": "塔珂·石梁",
+  "class_id": "fighter",
+  "level": 2,
+  "race": "山地矮人",
+  "role": "山地矮人 · 2 级战士",
+  "attributes": {
+    "STR": 16,
+    "DEX": 12,
+    "CON": 16,
+    "INT": 10,
+    "WIS": 13,
+    "CHA": 8
+  },
+  "skill_proficiencies": [
+    "运动",
+    "察觉",
+    "生存",
+    "驯兽"
+  ],
+  "ac": 18,
+  "background": "桥工。塔珂曾替北方商道的运盐车架临时桥，听着车轮碾过桥板就知道哪一根梁要换。",
+  "personal_goal": "把第一张由自己署名的桥图送去行会评审。",
+  "status": "随队",
+  "speed": 25,
+  "gold": 10,
+  "silver": 0,
+  "appearance": "一侧辫尾绑着木楔，盾面画着待修桥梁的截面。",
+  "senses": "黑暗视觉 60 尺",
+  "languages": [
+    "通用语",
+    "矮人语"
+  ],
+  "belongings": [
+    "链甲",
+    "盾牌",
+    "战斧",
+    "手斧",
+    "木匠工具"
+  ],
+  "tool_proficiencies": {
+    "木匠工具": "熟练"
+  },
+  "feature_notes": {
+    "护卫战斗风格": "持盾时，若可见敌人攻击你身边 5 尺内的另一目标，可用反应使该攻击具有劣势。",
+    "回气": "附赠动作恢复 1d10 + 战士等级的 HP。短休或长休恢复一次。",
+    "动作如潮": "在自己回合获得一个额外动作。短休或长休恢复一次。",
+    "矮人韧性": "对抗中毒的豁免具有优势，并具有毒素伤害抗性。"
+  },
+  "check_conditions": {
+    "隐匿": "链甲使隐匿检定具有劣势。"
+  },
+  "weapon_attacks": {
+    "战斧": {
+      "damage": "1d8+3",
+      "damage_dice": "1d8",
+      "attack_bonus": 5,
+      "ability": "STR",
+      "damage_type": "挥砍"
+    },
+    "手斧": {
+      "damage": "1d6+3",
+      "damage_dice": "1d6",
+      "attack_bonus": 5,
+      "ability": "STR",
+      "damage_type": "挥砍"
+    }
+  },
+  "hit_die_type": "d10",
+  "hit_dice": 2,
+  "max_hit_dice": 2,
+  "proficiency_bonus": 2,
+  "saving_proficiencies": [
+    "STR",
+    "CON"
+  ],
+  "next_level_xp": 900,
+  "max_second_wind": 1,
+  "second_wind_bonus": 2,
+  "max_action_surge": 1,
+  "max_hp": 22,
+  "hp": 22,
+  "action_surge": 1,
+  "second_wind": 1,
+  "ability_modifiers": {
+    "STR": 3,
+    "DEX": 1,
+    "CON": 3,
+    "INT": 0,
+    "WIS": 1,
+    "CHA": -1
+  },
+  "ability_check_bonuses": {
+    "STR": 3,
+    "DEX": 1,
+    "CON": 3,
+    "INT": 0,
+    "WIS": 1,
+    "CHA": -1
+  },
+  "initiative_bonus": 1,
+  "saving_throw_bonuses": {
+    "STR": 5,
+    "DEX": 1,
+    "CON": 5,
+    "INT": 0,
+    "WIS": 1,
+    "CHA": -1
+  },
+  "skill_bonuses": {
+    "运动": 5,
+    "杂技": 1,
+    "巧手": 1,
+    "隐匿": 1,
+    "奥秘": 0,
+    "历史": 0,
+    "调查": 0,
+    "自然": 0,
+    "宗教": 0,
+    "驯兽": 3,
+    "洞悉": 1,
+    "医药": 1,
+    "察觉": 3,
+    "生存": 3,
+    "欺瞒": -1,
+    "威吓": -1,
+    "表演": -1,
+    "游说": -1
+  },
+  "passive_scores": {
+    "察觉": 13,
+    "洞悉": 11
+  },
+  "description": "爱惜木料的桥工，知道怎样在涨潮时把桥板稳住。"
+}

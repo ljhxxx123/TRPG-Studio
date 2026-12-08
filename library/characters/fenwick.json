@@ -1,0 +1,224 @@
+{
+  "id": "fenwick",
+  "name": "斐梧·铜刻",
+  "class_id": "wizard",
+  "level": 2,
+  "race": "岩侏儒",
+  "role": "岩侏儒 · 2 级法师",
+  "attributes": {
+    "STR": 8,
+    "DEX": 14,
+    "CON": 14,
+    "INT": 16,
+    "WIS": 12,
+    "CHA": 10
+  },
+  "skill_proficiencies": [
+    "调查",
+    "奥秘",
+    "历史",
+    "洞悉"
+  ],
+  "ac": 12,
+  "background": "仪表校准师。斐梧修过厨房的沙漏，也修过码头的潮尺。她习惯把无法复现的读数单独装订。",
+  "personal_goal": "查明为什么潮钟比港务厅的沙漏早响了一拍。",
+  "status": "随队",
+  "speed": 25,
+  "gold": 8,
+  "silver": 0,
+  "subclass": "预言学派",
+  "appearance": "短卷发上别着黄铜游标，腰包里分格收着各式量规。",
+  "languages": [
+    "通用语",
+    "侏儒语"
+  ],
+  "senses": "黑暗视觉 60 尺",
+  "belongings": [
+    "铜边法术书",
+    "奥术法器",
+    "量尺",
+    "匕首"
+  ],
+  "artificers_lore": true,
+  "ac_uses_dex": true,
+  "feature_notes": {
+    "工匠学识": "辨识魔法物品、炼金物件或技术装置的历史检定计入双倍熟练加值。",
+    "预兆": "完成长休后掷两颗 d20 并记录，可预先用一个结果替代可见生物的一次攻击、豁免或属性检定，每回合至多一次。",
+    "奥术回想": "每日一次，短休结束时可恢复一个 1 环法术位。",
+    "仪式施法": "书中标有仪式的法术，即使未准备也可增加十分钟以仪式施放。",
+    "侏儒狡诈": "对抗魔法的智力、感知和魅力豁免具有优势。"
+  },
+  "weapon_attacks": {
+    "匕首": {
+      "damage": "1d4+2",
+      "damage_dice": "1d4",
+      "attack_bonus": 4,
+      "ability": "DEX",
+      "damage_type": "穿刺"
+    }
+  },
+  "spellcasting_type": "prepared",
+  "cantrips": [
+    "火焰箭",
+    "法师之手",
+    "修复术"
+  ],
+  "spellbook": [
+    "护盾术",
+    "魔法飞弹",
+    "羽落术",
+    "法师护甲",
+    "无声幻影",
+    "警报术",
+    "侦测魔法",
+    "隐形仆役"
+  ],
+  "prepared_spells": [
+    "护盾术",
+    "魔法飞弹",
+    "羽落术",
+    "法师护甲",
+    "无声幻影"
+  ],
+  "rituals": [
+    "警报术",
+    "侦测魔法",
+    "隐形仆役"
+  ],
+  "spell_details": {
+    "火焰箭": {
+      "level": 0,
+      "summary": "射出一束火焰。",
+      "ritual": false
+    },
+    "法师之手": {
+      "level": 0,
+      "summary": "隔空搬动轻小物件。",
+      "ritual": false
+    },
+    "修复术": {
+      "level": 0,
+      "summary": "修补物件上的一处裂损。",
+      "ritual": false
+    },
+    "护盾术": {
+      "level": 1,
+      "summary": "反应施放，短暂提高防护。",
+      "ritual": false
+    },
+    "魔法飞弹": {
+      "level": 1,
+      "summary": "向可见目标射出三枚力场飞弹。",
+      "ritual": false
+    },
+    "羽落术": {
+      "level": 1,
+      "summary": "减缓坠落速度。",
+      "ritual": false
+    },
+    "法师护甲": {
+      "level": 1,
+      "summary": "为未穿甲的目标提供魔法防护。",
+      "ritual": false
+    },
+    "无声幻影": {
+      "level": 1,
+      "summary": "创造可移动的无声视觉幻象。",
+      "ritual": false
+    },
+    "警报术": {
+      "level": 1,
+      "summary": "在指定区域布置警戒。",
+      "ritual": true
+    },
+    "侦测魔法": {
+      "level": 1,
+      "summary": "感知附近魔法的存在。",
+      "ritual": true
+    },
+    "隐形仆役": {
+      "level": 1,
+      "summary": "唤来协助简单劳作的无形仆役。",
+      "ritual": true
+    }
+  },
+  "hit_die_type": "d6",
+  "hit_dice": 2,
+  "max_hit_dice": 2,
+  "proficiency_bonus": 2,
+  "saving_proficiencies": [
+    "INT",
+    "WIS"
+  ],
+  "next_level_xp": 900,
+  "casting_ability": "INT",
+  "max_arcane_recovery": 1,
+  "arcane_recovery_levels": 1,
+  "max_spell_slots_lv1": 3,
+  "max_hp": 14,
+  "hp": 14,
+  "spell_slots_lv1": 3,
+  "arcane_recovery": 1,
+  "ability_modifiers": {
+    "STR": -1,
+    "DEX": 2,
+    "CON": 2,
+    "INT": 3,
+    "WIS": 1,
+    "CHA": 0
+  },
+  "ability_check_bonuses": {
+    "STR": -1,
+    "DEX": 2,
+    "CON": 2,
+    "INT": 3,
+    "WIS": 1,
+    "CHA": 0
+  },
+  "initiative_bonus": 2,
+  "saving_throw_bonuses": {
+    "STR": -1,
+    "DEX": 2,
+    "CON": 2,
+    "INT": 5,
+    "WIS": 3,
+    "CHA": 0
+  },
+  "skill_bonuses": {
+    "运动": -1,
+    "杂技": 2,
+    "巧手": 2,
+    "隐匿": 2,
+    "奥秘": 5,
+    "历史": 5,
+    "调查": 5,
+    "自然": 3,
+    "宗教": 3,
+    "驯兽": 1,
+    "洞悉": 3,
+    "医药": 1,
+    "察觉": 1,
+    "生存": 1,
+    "欺瞒": 0,
+    "威吓": 0,
+    "表演": 0,
+    "游说": 0
+  },
+  "passive_scores": {
+    "察觉": 11,
+    "洞悉": 13
+  },
+  "spell_attack": 5,
+  "spell_dc": 13,
+  "conditional_bonuses": {
+    "工匠学识": 7
+  },
+  "spells": [
+    "护盾术",
+    "魔法飞弹",
+    "羽落术",
+    "法师护甲",
+    "无声幻影"
+  ],
+  "description": "替港务处检修仪表的法师，习惯随身带两只对过时的沙漏。"
+}

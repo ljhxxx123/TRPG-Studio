@@ -1,0 +1,38 @@
+.studio-tool,.library-tabs button,.active-item,.library-modal h3,.library-modal h2 {display:flex;align-items:center;gap:7px}
+.studio-tool,.library-list button,.input-method button,.library-actions button {border:1px solid var(--line);border-radius:6px;padding:6px 10px;color:#e6d1b1}
+.studio-tool {background:#2a252b;white-space:nowrap}
+.brand strong {max-width:clamp(120px,21vw,330px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.header-location {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.original-view {z-index:8;background:#0b090bf4}
+.original-view img {max-width:100%;max-height:94dvh;object-fit:contain}
+.modal.library-modal {width:min(930px,100%);padding:clamp(16px,3vw,30px)}
+.library-tabs,.input-method,.library-actions {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.library-tabs {border-bottom:1px solid var(--line);margin-bottom:18px}
+.library-tabs button {padding:9px 12px;border-radius:4px 4px 0 0;color:var(--muted)}
+.library-tabs button[aria-selected=true] {background:#392d2d;color:#efcf99;box-shadow:inset 0 -2px #c29b69}
+.library-columns {display:grid;grid-template-columns:minmax(180px,1fr) minmax(0,2fr);gap:24px;align-items:start}
+.library-modal h3 {font-size:16px;font-family:var(--serif);color:#e9d7ba;margin:0 0 12px}
+.library-list article {background:#1c1820;border:1px solid var(--line);border-radius:6px;padding:10px;margin-bottom:8px;overflow-wrap:anywhere}
+.library-list article strong,.library-list article small {display:block}
+.library-list small,.library-modal fieldset small {color:var(--muted);margin:4px 0}
+.library-list p {font-size:12px}
+.active-item {color:#9fc9ae;font-size:12px;margin-top:8px}
+.library-list button {margin-top:8px}
+.library-fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}
+.library-fields .full,.library-editor-heading {grid-column:1/-1}
+.library-modal fieldset {border:1px solid var(--line);border-radius:6px;padding:10px;margin:10px 0}
+.library-modal legend,.library-modal summary {font-size:13px;color:#d7c6af}
+.library-modal summary {cursor:pointer}
+.library-modal select,.library-modal textarea {width:100%;border:1px solid var(--line);background:#15121a;border-radius:5px;padding:8px}
+.library-modal label input,.library-modal label textarea,.library-modal label select {margin-top:5px}
+.library-modal .check input {width:auto;margin:0 6px 0 0}
+.library-modal textarea {resize:vertical;line-height:1.5}
+.json-source {font:12px/1.6 ui-monospace,monospace}
+.input-method {margin-bottom:8px}
+.input-method button {font-size:12px}
+.input-method button[aria-pressed=true] {background:#433438;color:#f2d6a6}
+.input-method .sample {margin-left:auto;border-color:transparent;text-decoration:underline;text-underline-offset:3px}
+.library-modal .library-success {color:#b4d9bd}
+.library-modal .library-error {color:#f0b4a5}
+@media(max-width:820px){.studio-tool span {display:none}.studio-tool {padding:8px}.brand {min-width:0}}
+@media(max-width:640px){.library-columns {grid-template-columns:1fr}.library-fields {grid-template-columns:1fr}.library-tabs button {padding:7px 8px}.brand strong {max-width:96px}.library-list {max-height:220px;overflow:auto}.library-modal .close {top:10px;right:10px}}

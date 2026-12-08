@@ -1,0 +1,25 @@
+runners:
+  codex:
+    executable: null
+    model: gpt-6.2-sol
+    timeout: 120
+    args: []
+  agy:
+    executable: null
+    model: gemini-4-carbon-medium
+    timeout: 300
+    args: []
+  dsh:
+    executable: dsh
+    model: ""
+    timeout: 180
+    args: []
+images:
+  provider: auto
+  codex_timeout: 240
+  enabled: true
+  city_map_style: "North-up orthographic city atlas, Waterdeep on the Sword Coast, finely inked coast, ward boundaries, roads and roof blocks on aged parchment, 3:2 landscape, no labels, lettering, people, tokens or watermark"
+  local_map_style: "North-up orthographic tabletop floor plan, clearly delineated walls, entrances, passages, furniture and terrain, finely inked on aged parchment, restrained colors, unobstructed playing surface, 3:2 landscape, no perspective, characters, labels, text or watermark"
+  timeout: 180
+  background_style: "Dungeons & Dragons 5e Forgotten Realms Waterdeep painterly fantasy environment art, rich cinematic lighting, atmospheric depth, detailed architecture, dark cozy RPG backdrop, wide composition, no text, no watermark, no UI"
+  avatar_style: "Dungeons & Dragons 5e fantasy RPG character portrait, chest-up, expressive face, painterly illustration style, warm atmospheric rim lighting, subtle dark vignette background, centered composition, no text, no frame"

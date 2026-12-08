@@ -1,0 +1,190 @@
+{
+  "id": "luten",
+  "name": "露弦·桥音",
+  "class_id": "bard",
+  "level": 2,
+  "race": "半精灵",
+  "role": "半精灵 · 2 级吟游诗人",
+  "attributes": {
+    "STR": 8,
+    "DEX": 14,
+    "CON": 14,
+    "INT": 10,
+    "WIS": 13,
+    "CHA": 17
+  },
+  "skill_proficiencies": [
+    "游说",
+    "洞悉",
+    "表演",
+    "察觉",
+    "杂技",
+    "巧手",
+    "欺瞒"
+  ],
+  "ac": 13,
+  "background": "渡口唱票人。露弦给不识字的旅客唱出船票上的时刻，也替离岸的人把家书念给留在岸上的人听。",
+  "personal_goal": "收集深水城七座桥各自的报时调子。",
+  "status": "随队",
+  "speed": 30,
+  "gold": 12,
+  "silver": 4,
+  "appearance": "深褐短发，围巾的流苏里穿着几枚旧船票。",
+  "languages": [
+    "通用语",
+    "精灵语",
+    "侏儒语"
+  ],
+  "senses": "黑暗视觉 60 尺",
+  "belongings": [
+    "皮甲",
+    "刺剑",
+    "短笛",
+    "票夹与铅笔"
+  ],
+  "ac_uses_dex": true,
+  "feature_notes": {
+    "万事通": "未计入熟练加值的属性检定加半数熟练加值（向下取整）。",
+    "休憩曲": "短休中听到演奏并花费生命骰的伙伴额外恢复 1d6 HP。",
+    "诗人激励": "附赠动作激励能听到你的队友，10 分钟内可在一次属性检定、攻击或豁免加 1d6。长休恢复次数。",
+    "精类血统": "对抗魅惑的豁免有优势，魔法无法使你入睡。"
+  },
+  "tool_proficiencies": {
+    "短笛": "熟练",
+    "手鼓": "熟练",
+    "提琴": "熟练"
+  },
+  "weapon_attacks": {
+    "刺剑": {
+      "damage": "1d8+2",
+      "damage_dice": "1d8",
+      "attack_bonus": 4,
+      "ability": "DEX",
+      "damage_type": "穿刺"
+    }
+  },
+  "spellcasting_type": "known",
+  "cantrips": [
+    "恶言相加",
+    "传讯术"
+  ],
+  "spells": [
+    "治愈真言",
+    "妖火",
+    "易容术",
+    "雷鸣波",
+    "通晓语言"
+  ],
+  "rituals": [
+    "通晓语言"
+  ],
+  "spell_details": {
+    "恶言相加": {
+      "level": 0,
+      "summary": "吟出尖刻的短句扰乱对手。",
+      "ritual": false
+    },
+    "传讯术": {
+      "level": 0,
+      "summary": "把一句耳语只送到指定听众那里。",
+      "ritual": false
+    },
+    "治愈真言": {
+      "level": 1,
+      "summary": "用一句短歌从远处治疗伙伴。",
+      "ritual": false
+    },
+    "妖火": {
+      "level": 1,
+      "summary": "用彩光勾勒敌人的轮廓。",
+      "ritual": false
+    },
+    "易容术": {
+      "level": 1,
+      "summary": "改变外表与衣着的视觉印象。",
+      "ritual": false
+    },
+    "雷鸣波": {
+      "level": 1,
+      "summary": "用近身的雷声击退目标。",
+      "ritual": false
+    },
+    "通晓语言": {
+      "level": 1,
+      "summary": "理解听到的语言或触碰到的文字的字面意思。",
+      "ritual": true
+    }
+  },
+  "hit_die_type": "d8",
+  "hit_dice": 2,
+  "max_hit_dice": 2,
+  "proficiency_bonus": 2,
+  "saving_proficiencies": [
+    "DEX",
+    "CHA"
+  ],
+  "next_level_xp": 900,
+  "casting_ability": "CHA",
+  "jack_of_all_trades": true,
+  "max_inspiration": 3,
+  "inspiration_die": "1d6",
+  "inspiration_recharge": "long_rest",
+  "song_of_rest_die": "1d6",
+  "max_spell_slots_lv1": 3,
+  "max_hp": 17,
+  "hp": 17,
+  "spell_slots_lv1": 3,
+  "inspiration": 3,
+  "ability_modifiers": {
+    "STR": -1,
+    "DEX": 2,
+    "CON": 2,
+    "INT": 0,
+    "WIS": 1,
+    "CHA": 3
+  },
+  "ability_check_bonuses": {
+    "STR": 0,
+    "DEX": 3,
+    "CON": 3,
+    "INT": 1,
+    "WIS": 2,
+    "CHA": 4
+  },
+  "initiative_bonus": 3,
+  "saving_throw_bonuses": {
+    "STR": -1,
+    "DEX": 4,
+    "CON": 2,
+    "INT": 0,
+    "WIS": 1,
+    "CHA": 5
+  },
+  "skill_bonuses": {
+    "运动": 0,
+    "杂技": 4,
+    "巧手": 4,
+    "隐匿": 3,
+    "奥秘": 1,
+    "历史": 1,
+    "调查": 1,
+    "自然": 1,
+    "宗教": 1,
+    "驯兽": 2,
+    "洞悉": 3,
+    "医药": 2,
+    "察觉": 3,
+    "生存": 2,
+    "欺瞒": 5,
+    "威吓": 4,
+    "表演": 5,
+    "游说": 5
+  },
+  "passive_scores": {
+    "察觉": 13,
+    "洞悉": 13
+  },
+  "spell_attack": 5,
+  "spell_dc": 13,
+  "description": "渡口唱票人，擅长从一段口音里听出船的来处。"
+}
