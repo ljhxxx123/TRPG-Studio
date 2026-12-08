@@ -2,6 +2,16 @@
 
 TRPG Studio **只支持单人跑团**。你扮演主角，AI 扮演地下城主（DM）、队友和其他人物。**只支持通过 CLI 接入 Agent**。如果想使用 API，先将 API 接入 DSH，再把本程序接入 DSH CLI。
 
+## 运行环境要求
+
+首次运行前，请先在本机准备好以下基础环境（启动脚本会自动创建虚拟环境并安装项目依赖，无需手动敲 `pip` / `npm` 命令）：
+
+- **操作系统**：Windows 10 / 11（带 PowerShell 5.1 及以上）。
+- **Python 3.10+**：安装时建议勾选「Add Python to PATH」（或通过环境变量 `TRPG_PYTHON` 指定 `python.exe` 路径）。
+- **Node.js 18+ 与 npm**：用于首次启动或修改前端后自动编译网页界面。
+- **桌面窗口组件（Windows 通常已内置）**：优先使用 Microsoft Edge WebView2（配合 `pywebview`）；若不可用则自动回退到本机 Edge 或 Chrome 的独立应用窗口。
+- **CLI Agent（真实跑团需要，`-Mode mock` 离线演示不需要）**：至少安装并登录一个本机 CLI（如 Codex CLI、Antigravity CLI、或接入了你 API 的 DSH CLI）。
+
 ## 第一次上桌
 
 - **让 AI 帮忙配置**。把 [AI_SETUP_GUIDE.md](AI_SETUP_GUIDE.md) 交给 Codex、Antigravity 或 Claude Code 等 AI 助手，让它配置 CLI 或 DSH，并导入你的规则、模组和人物卡。
