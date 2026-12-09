@@ -15,7 +15,7 @@ class ClockTests(unittest.TestCase):
                 self.assertEqual(advance_time(old_time, 3600), old_time)
 
     def test_old_ruling_replays_and_timed_ruling_uses_pre_state(self):
-        state = {"party": [], "scene": {"time": "初秋第 5 日 · 07:30"}}
+        state = {"party": [], "scene": {"time": "初秋第 5 日 · 07:30", "weather": "薄雾微凉"}}
         legacy = {"changes": [{"path": ["scene", "time"], "value": "夜晚"}]}
         self.assertEqual(apply_mechanics(state, legacy)["scene"]["time"], "夜晚")
         timed = {**legacy, "elapsed_seconds": 60, "time_reason": "清点装备"}
@@ -23,7 +23,7 @@ class ClockTests(unittest.TestCase):
         self.assertEqual(state["scene"]["time"], "初秋第 5 日 · 07:30")
 
     def test_new_rulings_require_valid_duration_and_reason(self):
-        state = {"party": [], "scene": {"time": "初秋第 5 日 · 07:30"}}
+        state = {"party": [], "scene": {"time": "初秋第 5 日 · 07:30", "weather": "薄雾微凉"}}
         for fields in ({}, {"elapsed_seconds": True, "time_reason": "清点装备"},
                        {"elapsed_seconds": 1.0, "time_reason": "清点装备"},
                        {"elapsed_seconds": 0, "time_reason": "   "}):

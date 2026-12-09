@@ -182,7 +182,7 @@ def add_progression_defaults(state):
             "hit_die_type": f"d{hit_die}", "hit_dice": actor.get("max_hit_dice", level), "max_hit_dice": level,
             "proficiency_bonus": proficiency_bonus(level),
             "saving_proficiencies": list(saves), "skill_proficiencies": [], "expertise": [], "feats": [],
-            "xp": None, "next_level_xp": XP[level + 1] if level < 20 else None,
+            "xp": None, "next_level_xp": XP[level + 1] if level < 20 else None, "pending_level_ups": 0,
         }
         if ability or mode == "known":
             defaults["casting_ability"] = ability or "INT"
@@ -232,7 +232,48 @@ def spell_entry(actor, spell):
 
 
 def cantrip_names(actor):
-    return {entry["name"].casefold() for value in actor.get("cantrips", []) if (entry := spell_entry(actor, value))}
+    return spell_names(actor, actor.get("cantrips", []))
+
+
+def bound_spell_ruleset(state, ruleset):
+    # Library also uses the progression helpers when importing character sheets.
+    from .library import BUILTIN_RULESET, DEFAULT_RULESET
+
+    if ruleset is not None:
+        if ruleset.get("id") == DEFAULT_RULESET and "spells" not in ruleset:
+            return BUILTIN_RULESET
+        return ruleset
+    identifier = state.get("ruleset_id") or DEFAULT_RULESET
+    return BUILTIN_RULESET if identifier == DEFAULT_RULESET else {"id": identifier}
+
+
+def spell_keys(spell):
+    return {canonical_spell(name).casefold() for name in (spell["name"], *spell.get("aliases", []))}
+
+
+def spell_names(actor, values):
+    return {entry["name"].casefold() for value in values if (entry := spell_entry(actor, value))}
+
+
+def learned_spell_names(actor, mode):
+    fields = ("cantrips", "spells", "spellbook", "rituals", "prepared_spells")
+    names = spell_names(actor, (spell for field in fields for spell in actor.get(field, [])))
+    if mode == "spellbook" and "spellbook" not in actor:
+        names.update(spell_names(actor, preparation_pool(actor, mode)))
+    return names
+
+
+def catalog_options(catalog, cls, minimum, maximum, existing=()):
+    reserved = set(existing)
+    eligible = [spell for spell in catalog if minimum <= spell["level"] <= maximum
+                and (cls is None or cls in spell["classes"])]
+    options = []
+    for spell in sorted(eligible, key=lambda item: (item["level"], item["name"].casefold(), item["name"])):
+        keys = spell_keys(spell)
+        if not reserved.intersection(keys):
+            options.append(spell)
+            reserved.update(keys)
+    return options
 
 
 def preparation_pool(actor, mode):
@@ -249,7 +290,7 @@ def spellbook_rituals(actor):
     ))
 
 
-def preparation_info(actor, slots, mode):
+def preparation_info(actor, slots, mode, ruleset=None):
     if mode not in ("spellbook", "prepared") or not any(slots):
         return None, [], ""
     cls = actor["class_id"]
@@ -259,9 +300,13 @@ def preparation_info(actor, slots, mode):
     ability_modifier = modifier(actor, ability)
     total = level_term + ability_modifier
     limit = max(1, total)
-    pool = preparation_pool(actor, mode)
+    catalog = (ruleset or {}).get("spells", [])
     cantrips = cantrip_names(actor)
-    options = {entry["name"]: entry for spell in pool if (entry := spell_entry(actor, spell))
+    catalog_pool = mode == "prepared" and not actor.get("available_spells")
+    pool = (catalog_options(catalog, cls, 1, max_spell_level(slots), cantrips)
+            if catalog_pool else preparation_pool(actor, mode))
+    details_actor = {} if catalog_pool else actor
+    options = {entry["name"]: entry for spell in pool if (entry := spell_entry(details_actor, spell))
                and 1 <= entry["level"] <= 9 and slots[entry["level"] - 1]
                and entry["name"].casefold() not in cantrips}
     level_explanation = f"等级 {level}"
@@ -273,18 +318,43 @@ def preparation_info(actor, slots, mode):
     return limit, list(options.values()), formula
 
 
-def subclass_preview(actor, next_level, subclass):
+def max_spell_level(slots):
+    return max((index for index, count in enumerate(slots, 1) if count), default=0)
+
+
+def magical_secrets_count(cls, level, subclass):
+    return 2 if cls == "bard" and (level in (10, 14, 18) or level == 6 and subclass == "逸闻学院") else 0
+
+
+def spell_choice_info(actor, next_level, subclass, catalog, maximum):
+    cls = actor["class_id"]
+    mode = casting_mode(actor, subclass)
+    spell_class = "wizard" if cls == "fighter" else cls
+    secrets = magical_secrets_count(cls, next_level, subclass) if actor["level"] < 20 else 0
+    has_options = mode != "none" and actor["level"] < 20
+    catalog_class = None if secrets else spell_class
+    options = catalog_options(catalog, catalog_class, 0, maximum, learned_spell_names(actor, mode)) if has_options else []
+    return {
+        "cantrip_options": [spell for spell in options if spell["level"] == 0],
+        "spell_options": [spell for spell in options if spell["level"] > 0],
+        "magical_secrets_count": secrets,
+    }
+
+
+def subclass_preview(actor, next_level, subclass, catalog):
     slots = spell_slots(actor, next_level, subclass)
     cls = actor["class_id"]
     spells = new_spell_count(cls, actor["level"], next_level, subclass)
-    if subclass == "奥法骑士":
+    if subclass == "奥法骑士" and actor.get("subclass") != subclass:
         spells = KNIGHT_SPELLS[next_level]
+    maximum = max_spell_level(slots)
     return {
         "features": list(SUBCLASS_FEATURES.get(subclass, {}).get(next_level, ())),
         "new_cantrip_count": cantrip_count(cls, next_level, subclass)
         - cantrip_count(cls, actor["level"], actor.get("subclass")),
         "new_spell_count": spells,
-        "max_spell_level": max((index for index, count in enumerate(slots, 1) if count), default=0),
+        "max_spell_level": maximum,
+        **spell_choice_info(actor, next_level, subclass, catalog, maximum),
         "next_spell_slots": slots,
         "next_resources": class_resources(actor, next_level, subclass),
     }
@@ -312,14 +382,23 @@ def experience_info(state, actor, level):
     threshold = actor.get("next_level_xp") if next_level else None
     if next_level and (type(threshold) is not int or not 0 <= threshold <= XP[-1]):
         threshold = XP[next_level]
+    pending = actor.get("pending_level_ups", 0)
+    if type(pending) is not int or not 0 <= pending <= 20 - level:
+        pending = 0
     reason = ""
     if level == 20:
         reason = "已达到 20 级。"
     elif xp_mode == "xp" and xp < threshold:
         reason = "经验值尚未达到下一级所需门槛。"
+    elif xp_mode == "milestone" and not pending:
+        reason = "尚未达成剧情里程碑，待剧情推进后由地下城主授予升级。"
+    milestone_reason = actor.get("milestone_reason")
+    if pending and (not isinstance(milestone_reason, str) or not milestone_reason.strip()):
+        milestone_reason = "地下城主已授予里程碑升级。"
     return {
         "xp": xp, "xp_mode": xp_mode, "current_level_xp": XP[level], "next_level_xp": threshold,
         "next_level": next_level, "can_level_up": not reason,
+        "pending_level_ups": pending, "milestone_reason": milestone_reason if pending else "",
     }, reason
 
 
@@ -327,7 +406,7 @@ def has_class_template(actor):
     return isinstance(actor.get("class_id"), str) and actor["class_id"] in CLASSES
 
 
-def progression_info(state, actor):
+def progression_info(state, actor, ruleset=None):
     level = actor.get("level")
     if type(level) is not int or not 1 <= level <= 20:
         return None
@@ -340,7 +419,11 @@ def progression_info(state, actor):
     die = CLASSES[cls][0]
     mode = casting_mode(actor, subclass)
     slots = spell_slots(actor, next_level, subclass)
-    limit, options, formula = preparation_info(actor, spell_slots(actor, level, subclass), mode)
+    ruleset = bound_spell_ruleset(state, ruleset)
+    catalog = ruleset.get("spells", [])
+    source = {"id": ruleset.get("id"), "name": ruleset.get("name") or ruleset.get("id"), "total_spells": len(catalog)}
+    maximum = max_spell_level(slots)
+    limit, options, formula = preparation_info(actor, spell_slots(actor, level, subclass), mode, ruleset)
     subclass_level, subclass_names = SUBCLASSES[cls]
     subclass_options = list(subclass_names) if next_level >= subclass_level and not subclass and level < 20 else []
     features = list(FEATURES[cls].get(next_level, ())) if level < 20 else []
@@ -357,12 +440,13 @@ def progression_info(state, actor):
         "next_proficiency_bonus": proficiency_bonus(next_level),
         "asi": level < 20 and (next_level in (4, 8, 12, 16, 19) or cls == "fighter" and next_level in (6, 14)),
         "subclass_options": subclass_options, "features": features,
-        "subclass_previews": {name: subclass_preview(actor, next_level, name) for name in subclass_options},
+        "subclass_previews": {name: subclass_preview(actor, next_level, name, catalog) for name in subclass_options},
         "expertise_count": 2 if cls == "bard" and next_level in (3, 10) else 0,
         "expertise_options": expertise_options, "new_spell_count": new_spell_count(cls, level, next_level, subclass),
         "new_cantrip_count": cantrip_count(cls, next_level, subclass) - cantrip_count(cls, level, subclass),
         "can_replace_spell": level < 20 and mode == "known" and bool(actor.get("spells")),
-        "max_spell_level": max((index for index, count in enumerate(slots, 1) if count), default=0),
+        "max_spell_level": maximum, "spell_list_source": source,
+        **spell_choice_info(actor, next_level, subclass, catalog, maximum),
         "next_spell_slots": slots, "next_resources": class_resources(actor, next_level, subclass),
         "spellcasting_mode": mode, "preparation_limit": limit, "preparation_options": options,
         "preparation_formula": formula,
@@ -454,7 +538,17 @@ def apply_asi(actor, message, info):
         actor["attributes"][key] = score
 
 
-def apply_spell_choices(actor, previous, message):
+def read_learning_spell(value, minimum, maximum, catalog_by_name):
+    if not isinstance(value, dict) or value.get("from_catalog") is not True:
+        return read_spell(value, minimum, maximum), None
+    spell = read_spell({"name": value.get("name"), "level": value.get("level")}, minimum, maximum)
+    entry = catalog_by_name.get(spell["name"].casefold())
+    if not entry or entry["level"] != spell["level"]:
+        raise ValueError("所选法术及环阶须与当前规则集中的条目一致。")
+    return read_spell(entry, minimum, maximum), entry
+
+
+def apply_spell_choices(actor, previous, message, ruleset):
     cls = actor["class_id"]
     subclass = actor.get("subclass")
     level = actor["level"]
@@ -468,27 +562,47 @@ def apply_spell_choices(actor, previous, message):
     elif mode == "prepared":
         actor.setdefault("prepared_spells", deepcopy(actor.get("spells", [])))
     slots = spell_slots(actor, level, subclass)
-    max_ring = max((index for index, count in enumerate(slots, 1) if count), default=0)
+    max_ring = max_spell_level(slots)
+    secrets = magical_secrets_count(cls, level, subclass)
+    spell_class = "wizard" if cls == "fighter" else cls
+    catalog_by_name = {key: entry for entry in ruleset.get("spells", []) for key in spell_keys(entry)}
     cantrip_grants = cantrip_count(cls, level, subclass) - cantrip_count(cls, previous["level"], previous.get("subclass"))
     spell_grants = new_spell_count(cls, previous["level"], level, subclass)
     if subclass == "奥法骑士" and previous.get("subclass") != subclass:
         spell_grants = KNIGHT_SPELLS[level]
-    cantrips = [read_spell(value, 0, 0) for value in read_choices(message, "new_cantrips", cantrip_grants)]
-    spells = [read_spell(value, 1, max_ring) for value in read_choices(message, "new_spells", spell_grants)]
+    cantrips = []
+    for value in read_choices(message, "new_cantrips", cantrip_grants):
+        spell, entry = read_learning_spell(value, 0, 0, catalog_by_name)
+        if entry and spell_class not in entry["classes"]:
+            raise ValueError("新增戏法须来自该职业的法术列表。")
+        cantrips.append(spell)
+    spells = []
+    secrets_used = 0
+    for value in read_choices(message, "new_spells", spell_grants):
+        spell, entry = read_learning_spell(value, 0 if secrets else 1, max_ring, catalog_by_name)
+        if spell["level"] == 0 or entry and spell_class not in entry["classes"]:
+            secrets_used += 1
+        (spells if spell["level"] else cantrips).append(spell)
+    if secrets_used > secrets:
+        raise ValueError("跨职业法术与魔法奥秘戏法超过本次可选的魔法奥秘数量。")
     replacement = message.get("replace_spell")
-    cantrip_names = actor.get("cantrips", [])
+    previous_cantrips = actor.get("cantrips", [])
     collection_key = "spellbook" if mode == "spellbook" else "spells"
     collection = actor.get(collection_key, [])
     existing = {entry["name"]: value for value in collection if (entry := spell_entry(actor, value))}
-    names = set(name.casefold() for name in existing)
-    names.update(entry["name"].casefold() for name in cantrip_names if (entry := spell_entry(actor, name)))
+    names = learned_spell_names(actor, mode)
+    for name in tuple(names):
+        if name in catalog_by_name:
+            names.update(spell_keys(catalog_by_name[name]))
     if replacement is not None:
         if mode != "known" or not isinstance(replacement, dict) or not isinstance(replacement.get("old"), str):
             raise ValueError("只能替换一项该职业已经掌握的环阶法术。")
         old_name = canonical_spell(replacement["old"])
-        if old_name not in existing:
+        if old_name not in existing or spell_entry(actor, existing[old_name])["level"] == 0:
             raise ValueError("待替换法术不在已知法术列表中。")
-        new_spell = read_spell(replacement.get("new"), 1, max_ring)
+        new_spell, entry = read_learning_spell(replacement.get("new"), 1, max_ring, catalog_by_name)
+        if entry and spell_class not in entry["classes"]:
+            raise ValueError("替换法术须来自该职业的法术列表。")
         spells.append(new_spell)
         # Keep the old name reserved to avoid counting an unchanged entry as a replacement.
         collection = [entry for entry in collection if entry != existing[old_name]]
@@ -497,12 +611,15 @@ def apply_spell_choices(actor, previous, message):
         name = entry["name"].casefold()
         if name in names:
             raise ValueError(f"法术「{entry['name']}」已存在或重复选择。")
-        names.add(name)
+        if name in catalog_by_name:
+            names.update(spell_keys(catalog_by_name[name]))
+        else:
+            names.add(name)
         actor.setdefault("spell_details", {})[entry["name"]] = {
             key: value for key, value in entry.items() if key != "name"
         }
     if cantrips:
-        actor["cantrips"] = cantrip_names + [entry["name"] for entry in cantrips]
+        actor["cantrips"] = previous_cantrips + [entry["name"] for entry in cantrips]
     if spells:
         actor[collection_key] = collection + [
             entry["name"] + ("（仪式）" if entry["ritual"] and cls == "bard" else "") for entry in spells
@@ -521,10 +638,11 @@ def resize_resource(actor, field, maximum, previous_maximum=0):
     actor[field] = max(0, min(maximum, current + maximum - old_maximum))
 
 
-def level_up_character(state, message):
+def level_up_character(state, message, ruleset=None):
     """Validate one level and replace the original actor only after all choices succeed."""
     previous = selected_actor(state, message)
-    info = progression_info(state, previous)
+    ruleset = bound_spell_ruleset(state, ruleset)
+    info = progression_info(state, previous, ruleset)
     if not info["can_level_up"]:
         raise ValueError(info["reason"])
     hp_mode = message.get("hp_mode")
@@ -548,7 +666,7 @@ def level_up_character(state, message):
             or len(set(expertise)) != len(expertise)):
         raise ValueError("专精必须选自尚未拥有专精的熟练技能，且不得重复。")
     actor["expertise"].extend(expertise)
-    slots = apply_spell_choices(actor, previous, message)
+    slots = apply_spell_choices(actor, previous, message, ruleset)
     level = actor["level"]
     actor["proficiency_bonus"] = proficiency_bonus(level)
     if cls == "bard" and level >= 2:
@@ -587,13 +705,17 @@ def level_up_character(state, message):
     if isinstance(actor.get("role"), str):
         actor["role"] = re.sub(r"(?<!\d)\d+\s*级", f"{level} 级", actor["role"], count=1)
     actor["next_level_xp"] = XP[level + 1] if level < 20 else None
+    pending = info["pending_level_ups"]
+    actor["pending_level_ups"] = pending - 1 if info["xp_mode"] == "milestone" else min(pending, 20 - level)
     previous.update(actor)
+    if not previous.get("pending_level_ups"):
+        previous.pop("milestone_reason", None)
     return previous
 
 
-def update_prepared_spells(state, message):
+def update_prepared_spells(state, message, ruleset=None):
     actor = selected_actor(state, message)
-    info = progression_info(state, actor)
+    info = progression_info(state, actor, ruleset)
     limit = info["preparation_limit"]
     if limit is None:
         raise ValueError("该角色无需准备法术。")
@@ -606,6 +728,12 @@ def update_prepared_spells(state, message):
         raise ValueError("只能准备合法列表中可施放的法术，且不得重复。")
     actor["prepared_spells"] = selected.copy()
     actor["spells"] = selected.copy()
+    if info["spellcasting_mode"] == "prepared" and not actor.get("available_spells"):
+        for entry in info["preparation_options"]:
+            if entry["name"] in selected:
+                actor.setdefault("spell_details", {})[entry["name"]] = {
+                    key: value for key, value in entry.items() if key != "name"
+                }
     if info["spellcasting_mode"] == "spellbook":
         actor["rituals"] = spellbook_rituals(actor)
     elif actor["class_id"] != "paladin":

@@ -28,7 +28,9 @@ const examples: Record<Kind, object> = {
     world: [{title: "旧灯塔", text: "落潮时才能步行抵达。"}], presets: {harbor: "以人物对话呈现雾港的秘密。"}},
   rulesets: {id: "harbor-rules", name: "雾港房规", system: "D&D 5e（2024）", description: "雾港调查团使用的房规。",
     rules_contract: "只有失败会带来后果时才要求检定。", narration_guidance: "通过可观察的细节呈现线索。",
-    progression_mode: "milestone", reference_text: "相同线索经两个独立来源印证后，队伍可获得新的调查方向。"},
+    progression_mode: "milestone", reference_text: "相同线索经两个独立来源印证后，队伍可获得新的调查方向。",
+    spells: [{name: "辨潮术", aliases: ["Read the Tide"], level: 1, school: "预言", classes: ["bard", "druid", "wizard"],
+      ritual: true, casting_time: "1 动作", range: "自身", summary: "预知此处下一次涨潮或落潮的时间。"}]},
   characters: {id: "lin", name: "林舟", class_id: "wizard", level: 2, hp: 12, max_hp: 12, ac: 12, speed: 30,
     attributes: {STR: 8, DEX: 14, CON: 12, INT: 16, WIS: 12, CHA: 10}, skill_proficiencies: ["奥秘", "调查"],
     spellbook: [{name: "护盾术", level: 1}], prepared_spells: ["护盾术"], background: "前灯塔学徒。"},
@@ -94,6 +96,12 @@ function Editor({kind, catalog, campaign, reload}: {
       }
       if (fields.style) {result.presets = {...advanced.presets, default: fields.style}; result.default_preset = "default";}
       for (const key of ["npcRows","clueRows","worldRows","style"]) delete result[key];
+    }
+    if (kind === "rulesets" && fields.catalogSpells?.trim()) {
+      const spells = JSON.parse(fields.catalogSpells);
+      if (!Array.isArray(spells)) throw new Error("法术目录须为 JSON 数组。");
+      result.spells = spells;
+      delete result.catalogSpells;
     }
     if (kind === "characters") {
       for (const key of ["level", "hp", "max_hp", "ac", "speed"]) if (fields[key]) result[key] = Number(fields[key]);
@@ -162,7 +170,10 @@ function Editor({kind, catalog, campaign, reload}: {
         <label>文件正文或粘贴文本<textarea className="json-source" value={text} onChange={event => setText(event.target.value)} rows={9}/></label>
       </> : <div className="library-fields">
         {field("name")}{field("id")}{field("description", true)}
-        {kind === "rulesets" && <>{field("system")}{field("rules_contract", true)}{field("narration_guidance", true)}{field("reference_text", true)}</>}
+        {kind === "rulesets" && <>{field("system")}{field("rules_contract", true)}{field("narration_guidance", true)}{field("reference_text", true)}
+          <label className="full">法术目录（可选，JSON 数组）<textarea className="json-source" rows={5}
+            placeholder={'[{"name":"辨潮术","level":1,"classes":["druid"],"ritual":true}]'}
+            value={fields.catalogSpells ?? ""} onChange={event => set("catalogSpells", event.target.value)}/></label></>}
         {kind === "campaigns" && <label>绑定规则集<select value={fields.ruleset_id ?? "dnd5e_2014"} onChange={event => set("ruleset_id", event.target.value)}>
           {catalog.rulesets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
         {kind !== "characters" && <label>升级模式<select value={fields.progression_mode ?? ""} onChange={event => set("progression_mode", event.target.value)}>

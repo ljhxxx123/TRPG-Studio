@@ -26,7 +26,7 @@ class MapTests(unittest.IsolatedAsyncioTestCase):
         self.media.root = root / "assets"
         self.media.enabled = True
         self.state = {
-            "scene": {"location": "码头区 · 潮尺浮桥", "description": "铁匠在桥上等候。",
+            "scene": {"location": "码头区 · 潮尺浮桥", "description": "铁匠在桥上等候。", "weather": "海面薄雾",
                       "prisoners": [{"id": "boss", "name": "俘虏", "hp": 0, "max_hp": 10}],
                       "enemies": [{"id": "foe", "name": "伏兵", "hp": 6}]},
             "party": [{"id": "luten", "name": "露弦"}, {"id": "tarka", "name": "塔珂"},

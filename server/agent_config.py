@@ -25,9 +25,9 @@ BUILTINS = [
          default_model="gemini-4-carbon-medium",
          models=["gemini-4-carbon-medium", "gemini-4-neon-medium"],
          timeout=300, roles=list(ROLES), args=[], args_template=[]),
-    dict(id="dsh", name="DSH CLI", protocol="dsh", executable="dsh",
-         default_model="", models=[], timeout=180, roles=list(ROLES), args=[],
-         args_template=[]),
+    dict(id="dsh", name="DSH CLI", protocol="dsh", executable=None,
+         default_model="deepseek-flash", models=["deepseek-flash", "deepseek-v4-pro"],
+         timeout=180, roles=list(ROLES), args=[], args_template=[]),
 ]
 DEFAULT_BINDINGS = {"decision": {"agent": "codex", "model": "gpt-6.2-sol"},
                     "narration": {"agent": "agy", "model": "gemini-4-carbon-medium"},

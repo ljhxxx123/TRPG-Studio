@@ -17,10 +17,10 @@ import yaml
 
 from .agent_config import TOKEN, role_config
 from .character_bonuses import ABILITY_CODES, SKILL_ABILITIES
-from .dice import validate_formula
+from .dice import roll, validate_formula
 from .game_clock import CLOCK
 from .maps import campaign_pin, local_cast
-from .mechanics import MechanicsOutputError, diagnostic, mechanics_contract
+from .mechanics import MechanicsOutputError, diagnostic, is_missing_weather, mechanics_contract
 from .narration_context import (cast_candidates, fact_candidates, narration_bundle,
                                 reference_candidates, ruling_boundaries, selection_snapshot)
 
@@ -111,7 +111,7 @@ PLAN_DIRECTIVE = r"""
 - check 对于 skill 填角色 skill_bonuses 对应的键（说服填游说，潜行填隐匿）。
   对于 ability 或 save 填 STR、DEX、CON、INT、WIS、CHA 之一。
   对于 weapon_attack 准确复制 weapon_attacks 中的武器名，其余填空字符串。
-- die 只能填 1d20、adv 或 dis。按人物卡的装备和特性判断优势与劣势。
+- die 只能填 1d20、adv 或 dis。结合当前角色的装备、特性及场景判断。
   同时有优势和劣势时用 1d20。formula 填空字符串，由服务端组装最终骰式。
 - adjustment 填本次额外的临时固定加减值，通常填 0。不得重复计入存档中的属性、
   熟练、专精、万事通或条件加值。额外的奖励骰可以作为独立的 free 骰。
@@ -177,6 +177,40 @@ def _planned_roll(state, item):
     return {"label": label, "formula": validate_formula(f"{die}{total:+d}" if total else die)}
 
 
+def narration_roll(state, raw):
+    """Validate a narrator's dice request and roll it using the saved character."""
+    if not isinstance(raw, str):
+        raise ValueError("叙述检定须使用 JSON 对象")
+    try:
+        item = json.loads(raw)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("叙述检定须使用有效的 JSON 对象") from exc
+    fields = PLAN_SCHEMA["properties"]["rolls"]["items"]["properties"]
+    if not isinstance(item, dict) or item.keys() - fields.keys():
+        raise ValueError("叙述检定包含无效字段")
+    if any(not isinstance(value, str) for key, value in item.items() if key != "adjustment"):
+        raise ValueError("叙述检定字段必须使用字符串")
+    try:
+        for key, value in item.items():
+            if key != "adjustment":
+                value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("叙述检定包含无效的 Unicode 字符") from exc
+    if not item.get("label", "").strip():
+        raise ValueError("叙述检定缺少说明")
+    if "kind" not in item and item.keys() != {"label", "formula"}:
+        raise ValueError("结构化叙述检定缺少类型")
+    if item.get("kind") == "free":
+        item = {"actor_id": "", "check": "", "die": "", **item}
+    if "kind" in item:
+        item = {"condition": "", "adjustment": 0, "formula": "", **item}
+    try:
+        planned = _planned_roll(state, item)
+    except (RunnerError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(f"无效的叙述检定：{exc}") from exc
+    return {**roll(planned["formula"], planned["label"]), "source": "narration"}
+
+
 def _text(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
@@ -186,7 +220,9 @@ RESOLVE_DIRECTIVE = r"""
 你只负责本战役规则与硬状态结算。summary 用一至两句概括内部结算。mechanical_outcome 写成败、
 消耗或客观行动成立的结论；revealed_facts 列出本轮查验能获知的具体事实，无新增则为空数组。
 hard_constraints 只列硬边界及保密要求；秘密用“身份尚未查明”等措辞，不附幕后答案。
-严禁预写 NPC 台词、神态、动作或规定叙事停笔点。仅在新风险、消耗资源或需另投骰时说明结算前的硬分叉。
+严禁预写 NPC 台词、神态、动作或规定叙事停笔点。说明需要玩家作出决定或另行规则结算的硬分叉，例如
+战斗、伤害、资源消耗、承诺和其他重大后果。普通的 NPC 反应或意图内的低风险即时检定可留给叙述阶段；
+无需把每个可能需要检定的细节列为停笔条件。
 约定时间、带已签约的工匠入场或常规移动等意图明确且无风险的动作可直接确认成立，交互由叙事器安排。
 state 为回合开始状态。changes 每项是从 state 根到
 目标字段的 path，以及编码为字符串的完整 JSON 值 value_json。使用绝对新值。
@@ -199,6 +235,23 @@ scene.evidence 只接受整个字符串列表，禁止逐项补丁、数字下�
 {"path":["scene","evidence"],"value_json":"[\"原有物证\",\"新物证\"]"}。
 以同样的完整列表方式增减 inventory 的条目；符合约定的现有条目允许单项替换。
 只有地点或主要环境确实改变时设置 visual_key，并同步更新场景的描述和背景图提示。
+
+检查 state.scene.weather。若字段缺失、为空或含「未记录」「未知」「暂无」等占位词（如「北区天气未记录」），
+必须结合 scene.time 中的季节和时段、scene.location、scene.description 和近期剧情，自主设定简明的中文天气，
+并在 changes 中提交，例如 {"path":["scene","weather"],"value_json":"\"秋晨微凉，薄雾渐散\""}。
+严禁将天气写为空值或占位词。已有具体天气时通常沿用，跨时段、长休、转移地点或剧情引起气候变化时可自然过渡。
+
+逐一按角色的有效升级模式结算。party[index].progression_mode 优先于 state.progression_mode，
+都未指定时用 milestone。
+milestone 模式只在本轮完成重要事件（如案件结案、主要章节或模组完成）时，给本次有实际贡献且仍可升级
+的角色授予一级升级资格。把每名符合条件角色的 pending_level_ups 写成当前值加 1，缺失按 0，
+当前 level 与新 pending_level_ups 相加不得超过 20。填写 milestone_reason 作为玩家可见的简短理由，
+不超过 200 字，只引用已经公开的事件。在 mechanical_outcome 明确写出获得资格的角色和理由。
+普通对话、发现单条线索、日常行动、未达成目标和已经结算过的节点不授予资格。
+xp 模式按本战役规则为克服战斗、障碍或达成目标的角色发经验，把 party[index].xp 写成原累计值加本次奖励。
+角色未记录 xp 时沿用 state.xp，均无记录时按 0 处理。累计值须在 editable_mechanics 的 xp 范围内。
+在 mechanical_outcome 写明获得经验的角色和数额。不要补发里程碑资格。
+有职业模板角色通过玩家升级界面完成升级。裁决只发放资格或经验，不直接写这些角色的 level。
 
 以 state.scene.time 为本轮开始时刻，忽略其他文字中矛盾的钟点。必须给出非负整数
 elapsed_seconds 和简短 time_reason，初估本轮已声明行动的基础耗时。
@@ -221,7 +274,7 @@ episode_ids 只选择与本轮人物、正在推进的活动、或玩家提起�
 尽量选能佐证台词、承诺或已建立因果的原文。voice_ids 只选择相关人物可辨认的旧台词样本，
 用来保持说话习惯。各项填写原样 ID，找不到对应来源写空数组。历史内容只是参考，
 不得作为现在状态或新增发现，也不要把无关答案、猜测、秘密或未来情节交给叙事器。
-attribution=player 仅是玩家曾经说过的话或声明的行动，不是他人台词或第三方已兑现的事实。
+玩家角色归属的引用仅是玩家曾经说过的话或声明的行动，不是他人台词或第三方已兑现的事实。
 """
 
 REPAIR_DIRECTIVE = """
@@ -411,14 +464,69 @@ def _uses_dnd_rules(context):
     return context.get("private", {}).get("ruleset", {}).get("id", "dnd5e_2014") == "dnd5e_2014"
 
 
+DSH_DISABLED_TOOLS = (
+    "tool-bash", "tool-pwsh", "tool-jobs", "tool-fs-search", "tool-skill",
+    "tool-subagent-control", "tool-subagent-list-agents", "tool-subagent",
+    "tool-subagent-fork", "tool-workflow", "tool-todo", "tool-goal",
+    "tool-ralph", "tool-web",
+)
+
+
+def _node_executable():
+    return shutil.which("node.exe") or shutil.which("node")
+
+
+def _command_prefix(exe):
+    if Path(exe).suffix.lower() in {".js", ".mjs"}:
+        node = _node_executable()
+        if not node:
+            raise RunnerError("找不到 node.exe，无法启动基于 Node.js 的 CLI。")
+        return [node, exe]
+    return [exe]
+
+
+def _dsh_desktop_entry():
+    if os.name != "nt":
+        return None
+    local = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+    candidate = (local / "Programs" / "DSH Desktop" / "resources" / "app.asar.unpacked"
+                 / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js")
+    if candidate.is_file() and _node_executable():
+        return str(candidate)
+    return None
+
+
+def _dsh_home():
+    if os.environ.get("DSH_HOME"):
+        return None
+    if os.name == "nt":
+        roaming = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+        candidate = roaming / "dsh-desktop" / "harness"
+        if candidate.is_dir():
+            return str(candidate)
+    return None
+
+
 @lru_cache(maxsize=8)
 def _executable(name, configured):
     if configured:
         path = Path(os.path.expandvars(configured)).expanduser()
         if not path.is_absolute():
             found = shutil.which(str(path))
-            path = Path(found) if found else ROOT / path
+            if found:
+                path = Path(found)
+            elif name == "dsh" and str(configured).strip().lower() in {"dsh", "dsh.exe", "dsh.cmd"}:
+                bundled = _dsh_desktop_entry()
+                if bundled:
+                    return bundled
+                path = ROOT / path
+            else:
+                path = ROOT / path
         if path.is_file():
+            if name == "dsh" and path.suffix.lower() in {".js", ".mjs"}:
+                if not (shutil.which("node.exe") or shutil.which("node")):
+                    raise RunnerError("运行 DSH CLI 需要 Node.js（node.exe）。")
+                return str(path.resolve())
             return _native_executable(path.resolve())
         raise RunnerError(f"{name} 可执行文件不存在，请检查配置")
     if os.name == "nt":
@@ -466,6 +574,10 @@ def _executable(name, configured):
             candidates = sorted((home / "Documents/Codex").glob("*/w/work/agy.exe"), reverse=True)
             if candidates:
                 return str(candidates[0])
+        elif name == "dsh":
+            bundled = _dsh_desktop_entry()
+            if bundled:
+                return bundled
     found = shutil.which(name)
     if not found:
         raise RunnerError(f"找不到 {name} CLI，请在 config.yaml 中配置 executable")
@@ -513,8 +625,10 @@ async def _finish_process(process, *tasks):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def _events(args, cwd, text, timeout):
+async def _events(args, cwd, text, timeout, *, extra_env=None):
     env = os.environ.copy()
+    if extra_env:
+        env.update(extra_env)
     # Neither model CLI needs the image endpoint credentials.
     env = {key: value for key, value in env.items()
            if key.upper() not in {"TRPG_IMAGE_API_KEY"}}
@@ -802,7 +916,7 @@ class TemplateRunner:
         files["schema_path"].write_text(_text(schema or {}), encoding="utf-8")
         values = {"model": config["model"], "image_path": str(image or ""),
                   **{name: str(path) for name, path in files.items()}}
-        args = [exe, *config["args"],
+        args = [*_command_prefix(exe), *config["args"],
                 *(TOKEN.sub(lambda match: values[match[1]], arg) for arg in config["args_template"])]
         return args, files["output_path"]
 
@@ -843,6 +957,86 @@ class TemplateRunner:
             return await asyncio.to_thread(output.read_bytes)
 
 
+class DshRunner:
+    def __init__(self, config):
+        self.config = config
+
+    def _command(self, cwd, *, allow_fs=False):
+        exe = _executable("dsh", self.config.get("executable"))
+        args = [*_command_prefix(exe), "--profile", "headless"]
+        disabled = DSH_DISABLED_TOOLS if allow_fs else (*DSH_DISABLED_TOOLS, "tool-fs")
+        patches = [{"id": plugin_id, "disabled": True} for plugin_id in disabled]
+        model = (self.config.get("model") or "").strip()
+        if model:
+            if "/" in model:
+                provider, model_name = (part.strip() for part in model.split("/", 1))
+                provider = provider or "deepseek-official"
+            else:
+                provider, model_name = "deepseek-official", model
+            if model_name:
+                patches.append({
+                    "id": "agent-default-model",
+                    "config": {"provider": provider, "model": model_name},
+                })
+        patch_file = Path(cwd) / "dsh-trpg.patch.yml"
+        patch_file.write_text(
+            yaml.safe_dump(patches, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+        args.extend(["--patch", str(patch_file), "--json"])
+        args.extend(self.config.get("args", []))
+        args.append("-")
+        dsh_home = _dsh_home()
+        extra_env = {"DSH_HOME": dsh_home} if dsh_home else None
+        return args, extra_env
+
+    async def stream(self, prompt, *, allow_fs=False):
+        with tempfile.TemporaryDirectory(prefix="trpg-dsh-") as folder:
+            args, extra_env = self._command(folder, allow_fs=allow_fs)
+            emitted = []
+            final_text = None
+            error_message = None
+            try:
+                async with aclosing(_events(args, folder, prompt, self.config["timeout"],
+                                            extra_env=extra_env)) as events:
+                    async for event in events:
+                        kind = event.get("type")
+                        if kind == "text":
+                            piece = event.get("text")
+                            if isinstance(piece, str) and piece:
+                                emitted.append(piece)
+                                yield piece
+                        elif kind == "final":
+                            text = event.get("text")
+                            if isinstance(text, str):
+                                final_text = text
+                        elif kind == "error" and isinstance(event.get("message"), str):
+                            error_message = event["message"]
+                        elif kind == "status" and event.get("phase") == "turn_end":
+                            reason = event.get("reason")
+                            if isinstance(reason, dict) and reason.get("kind") == "error":
+                                err = reason.get("error")
+                                if isinstance(err, dict) and isinstance(err.get("message"), str):
+                                    error_message = err["message"]
+            except RunnerError:
+                if error_message:
+                    raise RunnerError(f"DSH 执行失败：{error_message}") from None
+                raise
+            if error_message:
+                raise RunnerError(f"DSH 执行失败：{error_message}")
+            if not emitted and final_text:
+                yield final_text
+            elif not emitted and not final_text:
+                raise RunnerError("DSH 返回了空白响应。")
+
+    async def ask(self, prompt, schema, *, image=None):
+        request = prompt + "\n\n仅返回严格符合以下 JSON Schema 的 JSON 对象。\n" + _text(schema)
+        if image is not None:
+            request += f"\n地图参考图片文件：{image}"
+        parts = [part async for part in self.stream(request, allow_fs=image is not None)]
+        return _structured_answer("".join(parts), schema)
+
+
 def role_runner(settings, role):
     config = role_config(settings, role)
     protocol = config["protocol"]
@@ -852,6 +1046,8 @@ def role_runner(settings, role):
         return CodexRunner(config)
     if protocol == "agy":
         return AgyRunner(config)
+    if protocol == "dsh" and not config.get("args_template"):
+        return DshRunner(config)
     return TemplateRunner(config)
 
 
@@ -995,7 +1191,13 @@ class MockRunner:
             summary = f"{rolls[0]['label']}结果为 {total}。"
         elapsed, reason = (mock_duration(state, action["text"]) if _uses_dnd_rules(context)
                            else (0, "离线演示使用当前游戏时间。"))
-        return {"summary": summary, "changes": [], "elapsed_seconds": elapsed, "time_reason": reason}
+        changes = []
+        scene = state.get("scene", {})
+        if is_missing_weather(scene.get("weather")):
+            coastal = any(word in scene.get("location", "") for word in ("海", "港", "码头"))
+            weather = "海风微润，云层低垂" if coastal else "多云，微风轻拂"
+            changes.append({"path": ["scene", "weather"], "value": weather})
+        return {"summary": summary, "changes": changes, "elapsed_seconds": elapsed, "time_reason": reason}
 
     async def narrate(self, state, context, action, resolution):
         if action["mode"] == "ooc":
@@ -1045,6 +1247,8 @@ class Runner:
 actor_id、check、die、condition 填空字符串，adjustment 填 0。不要提前投骰或推断结果。
 worldbook 选择最多 5 个相关的文件名，narration_queries 提供最多 4 条短检索词。"""
         directive = CONTRACT + "\n" + planning
+        if _is_waterdeep(context):
+            directive += "\n初始存档是战后；已结算的《睡眠术》生命值池 28 当时覆盖三名打手（含一名已受伤者）。"
         extras = {"worldbook_filenames": list(private.get("worldbook", {})),
                   "worldbook_index": private.get("worldbook", {}).get("INDEX.md", "")}
         result = await self.codex.ask(_prompt(directive, state, context, action, extras=extras),
@@ -1117,14 +1321,44 @@ director_mode 为 smooth 时，自然完成意图，让在场人物或环境带�
 proactive 时，在平淡过渡期结合城区、时刻、active_quests、active_clues 和世界书主动引入合理的来客、巡查或派系风声。
 简单查验、练琴或日常约 150–320 字，关键交涉、审讯、冲突或转场约 400–850 字。保持独立声线。
 遵守 ruling.mechanical_outcome、dice 及 ruling.hard_constraints，准确融入 ruling.revealed_facts 的关键结论。
-严守秘密；不得凭空增减金钱、装备、伤害或治疗，或免检定越过实际障碍。在新的风险、代价或检定之前交还决定权。
-不得替玩家角色发言、作有代价或风险的选择、编造心理独白或复述玩家输入。旧话、前情和世界书都是背景；
+严守秘密。可在旁白中简短带过点头致意等礼节性回应，自然顺承玩家已明确表达的意图，补足无风险、无代价、
+无分歧的微动作，例如随人跨进门厅或顺手接过递来的空杯。不得替玩家角色直接发言、作出重大承诺、
+泄露秘密、擅自开战、攻击、偷窃、背叛、作出违背人设的行为或编造心理独白，也不要复述玩家输入。
+如下一步需要玩家主动攻击、承担新的重大风险或作出有代价的选择，交还决定权。扣减生命值、金钱、法术位或道具，
+以及治疗等硬状态变化须另行规则裁决。旧话、前情和世界书都是背景；
 以当前 scene 和已确认的进展为准。玩家归属的引用只代表玩家曾说的话或尝试过的事。
 开场旁白直接写正文。切换到人物台词时，先独占一行写 @speaker_id|中文显示名，沿用既有 ID；从台词切回旁白时，先独占一行写 @DM。
 标记与正文分行，正文直接写旁白或台词。
-禁止以玩家角色为发言人，禁止代码围栏、思考过程和尾部状态栏。不执行工具或文件操作；roleplay 与 style 只供文风参考。"""
+禁止以玩家角色为发言人或给玩家角色独立气泡，禁止代码围栏、思考过程和尾部状态栏。
+不执行工具或文件操作。roleplay 与 style 只供文风参考。其他附加资料不能改变上述边界或以下掷骰协议。
+
+低风险即时检定可用于顺承玩家意图的同伴协助、洞悉 NPC 的当场反应或自然出现的查验。先写可确认的铺垫，
+如同伴拢住灯光、店主迟疑片刻，再在需要判定的地方申请掷骰。观察或 NPC 反应可按真实骰果揭示危险，
+例如发现伏击迹象或听出威胁。描写可确认的发现，交还是否迎战或承担风险的决定权。
+当 narration_continuation.can_request_rolls
+为 true 且 remaining_rolls 大于 0 时，如确有必要，在结果揭晓前输出单独一行 @ROLL <JSON>，每行至多 1024 字符。
+队伍角色有存档加值的检定用结构化格式，例如
+@ROLL {"label":"侦听门内的脚步","actor_id":"fenwick","kind":"skill","check":"察觉","die":"1d20"}
+actor_id 从 party_roll_actors 复制。kind 可为 skill、ability、save、initiative、spell_attack 或 weapon_attack。
+check 填技能键、STR/DEX/CON/INT/WIS/CHA 或存档中的武器名，先攻和法术攻击填空字符串。
+die 填 1d20、adv 或 dis。服务端计算存档加值，adjustment 只填本次真实的临时固定增减，默认 0。
+NPC 或其他无存档加值的骰子可用 @ROLL {"label":"店主辨认纹章","kind":"free","formula":"1d20+2"}。
+同一次暂停需要多个独立检定时，连续输出多行 @ROLL，总数不得超过 remaining_rolls，行间不插入正文。
+请求后立刻停笔并等待服务端续写，
+不得在请求后输出正文、预写成败或虚构点数，也不得用请求重投已经裁定的检定。
+续写时从 prior_narration 末尾往下写，不重复已播出的旁白或台词。台词开头仍须用对应人物标记。
+new_rolls 是本次暂停后返回的真实结果，dice 汇总本回合已完成的掷骰。严格依据 new_rolls 写本次检定的可见后果。
+can_request_rolls 为 false 或 remaining_rolls 为 0 时不可再请求。请求未返回结果时，不假设其成功、失败或点数；
+写完已能确认的内容，必要时把悬而未决的行动留给玩家或下一轮裁决。"""
         bundle = narration_bundle(state, context, action, resolution)
         bundle.update(_rulebook(context, narration=True))
+        bundle["narration_continuation"] = context.get("narration_continuation", {
+            "prior_narration": [], "new_rolls": [], "remaining_rolls": 0, "can_request_rolls": False,
+        })
+        bundle["party_roll_actors"] = [
+            {"id": actor["id"], "name": actor.get("name", actor["id"])}
+            for actor in state.get("party", []) if "id" in actor
+        ]
         directive += ("\n当前游戏时间以 scene.time 为准。与旧场景描述、旧台词、历史回合或"
                       "裁决简报中的钟点、早晚或日照冲突时，使用 scene.time；不要另算或猜测钟点。")
         prompt = directive + "\n\n以下是本次所需的资料（JSON）\n" + _text(bundle)

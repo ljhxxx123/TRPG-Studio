@@ -10,8 +10,8 @@ runners:
     timeout: 300
     args: []
   dsh:
-    executable: dsh
-    model: ""
+    executable: null
+    model: "deepseek-flash"
     timeout: 180
     args: []
 images:

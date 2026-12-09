@@ -3,6 +3,8 @@ import re
 
 
 _HEADER = re.compile(r"@([a-zA-Z0-9_-]+)(?:\|([^\r\n]+))?")
+_ROLL = re.compile(r"@roll(?=[ \t]|\Z)", re.IGNORECASE | re.ASCII)
+_ROLL_LINE_LIMIT = 1024
 _DM_PREFIX = re.compile(r"\A@DM(?:[ \t]*[:：]\s*|\s+|\Z)", re.IGNORECASE)
 _PLAYER_IDS = {"player", "pc"}
 _PLAYER_NAMES = {"玩家"}
@@ -14,7 +16,8 @@ def strip_dm_prefix(text: str) -> str:
 
 
 class ScriptParser:
-    def __init__(self, aliases: dict[str, str] | None = None, *, player=None, waterdeep=True):
+    def __init__(self, aliases: dict[str, str] | None = None, *,
+                 player=None, waterdeep=True, start_index=0):
         self._speaker = ("dm", "地下城主")
         self._aliases = (_PORTRAIT_IDS if waterdeep else {}) | (aliases or {})
         self._player_ids = set(_PLAYER_IDS if waterdeep else {"pc", "player"})
@@ -23,13 +26,18 @@ class ScriptParser:
             self._player_ids.add(player["id"])
             self._player_names.add(player["name"])
         self._bubble = None
-        self._index = 0
+        self._index = start_index
         self._line_start = True
         self._candidate = ""
+        self._roll_overflow = False
         self._pending_newlines = ""
         self._leading = ""
         self._pending_cr = False
         self._finished = False
+
+    @property
+    def bubble_index(self) -> int:
+        return self._index
 
     def _end(self, events):
         if self._bubble:
@@ -79,6 +87,15 @@ class ScriptParser:
             self._speaker = (speaker_id, "地下城主" if speaker_id == "dm" else speaker_name)
         return True
 
+    def _close_roll(self, events):
+        raw = "" if self._roll_overflow else self._candidate[5:].strip()
+        self._candidate = ""
+        self._roll_overflow = False
+        self._pending_newlines = ""
+        self._leading = ""
+        self._end(events)
+        events.append({"type": "roll_request", "raw": raw})
+
     def feed(self, chunk: str) -> list[dict]:
         if self._finished:
             raise ValueError("剧本流已结束")
@@ -91,7 +108,18 @@ class ScriptParser:
         lines = chunk.replace("\r\n", "\n").replace("\r", "\n").split("\n")
         for index, fragment in enumerate(lines):
             newline = index < len(lines) - 1
-            if self._candidate or (self._line_start and fragment.startswith("@")):
+            if self._roll_overflow or (
+                (self._candidate or self._line_start)
+                and _ROLL.match(self._candidate[:6] + fragment[:6])
+            ):
+                if len(self._candidate) + len(fragment) > _ROLL_LINE_LIMIT:
+                    self._roll_overflow = True
+                    self._candidate = ""
+                elif not self._roll_overflow:
+                    self._candidate += fragment
+                if newline:
+                    self._close_roll(events)
+            elif self._candidate or (self._line_start and fragment.startswith("@")):
                 self._candidate += fragment
                 # An inline @DM prefix can appear inside a character's own speech block.
                 text = strip_dm_prefix(self._candidate) if self._bubble is None else self._candidate
@@ -119,7 +147,9 @@ class ScriptParser:
         if self._finished:
             return []
         events = self.feed("\n") if self._pending_cr else []
-        if self._candidate:
+        if self._roll_overflow or _ROLL.match(self._candidate):
+            self._close_roll(events)
+        elif self._candidate:
             self._close_candidate(events)
         self._end(events)
         self._finished = True

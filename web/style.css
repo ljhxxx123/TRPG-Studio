@@ -371,6 +371,10 @@ textarea::placeholder { color: #9e9091; }
 .dossier-progression-entry { margin-top: 12px; }
 .spell-preparation-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: #c5b59e; font-size: 13px; margin-bottom: 12px; }
 .progression-entry { display: inline-flex; gap: 6px; align-items: center; padding: 6px 12px; border: 1px solid #9b744a; background: #443328; color: #f0d5a7; }
+.dossier-progression-entry .progression-entry:enabled { border-color: #f0c479; background: #ecc17d; color: #292018; font-weight: 650; }
+.dossier-progression-entry .progression-entry:enabled:hover { background: #ffdb9e; }
+.dossier-progression-entry .xp-ready { color: var(--gold-bright); }
+.companion-list summary .companion-level-ready { margin-left: 7px; color: var(--gold-bright); }
 .dossier:has(.progression-view) > .close { display: none; }
 .progression-view { display: flex; flex-direction: column; min-height: 0; background: #1c181f; }
 .progression-heading { flex: none; border-bottom: 1px solid #88603955; padding: 17px 26px 15px; background: linear-gradient(115deg,#443029,#29202a 58%,#23202b); }
@@ -398,6 +402,14 @@ textarea::placeholder { color: #9e9091; }
 .progression-add { margin-top: 8px; }
 .learn-spell-details { color: #cab99e; font-size: 13px; }
 .learn-spell-details summary { cursor: pointer; }
+.spell-picker { min-width: 0; margin: 10px 0; padding: 8px 12px 12px; border: 1px solid var(--line); border-radius: 5px; }
+.spell-picker legend { padding: 0 5px; color: var(--gold-bright); font-weight: 600; }
+.spell-picker .progression-choices { margin: 0 0 5px; }
+.spell-picker label.spell-picker-ritual { display: flex; gap: 5px; align-items: center; }
+.spell-picker-summary { padding: 9px 12px; background: #28212a; border-left: 2px solid #aa8053; overflow-wrap: anywhere; }
+.spell-picker-summary strong { color: var(--gold-bright); }
+.spell-picker-summary small { display: block; margin-top: 3px; color: #d2bc9e; }
+.spell-picker-summary p { margin: 6px 0 0; white-space: pre-wrap; }
 .progression-options { display: flex; gap: 5px; flex-wrap: wrap; padding: 6px; margin: 10px 0 0; min-width: 0; border: 1px solid var(--line); }
 .progression-options legend { color: #d4ba90; padding: 0 5px; font-size: 12px; }
 .progression-options label { display: flex; align-items: flex-start; gap: 7px; margin: 0; padding: 5px 9px; background: #28212a; border-radius: 4px; }

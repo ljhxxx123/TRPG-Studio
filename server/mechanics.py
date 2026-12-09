@@ -4,21 +4,25 @@ import re
 from copy import deepcopy
 
 from .game_clock import MAX_ELAPSED_SECONDS, MAX_TIME_REASON, advance_time
+from .progression import has_class_template
 
 
 SPEAKER_ID = re.compile(r"[a-zA-Z0-9_-]{1,80}\Z")
 VISUAL_KEY = re.compile(r"[a-z0-9_-]{1,120}\Z")
 SPELL_SLOTS = tuple(f"spell_slots_lv{level}" for level in range(1, 10))
 MAX_PARTY_XP = 355000
+MAX_PENDING_LEVEL_UPS = 19
+MAX_MILESTONE_REASON = 200
+PARTY_NUMBER_MAXIMA = {"xp": MAX_PARTY_XP, "pending_level_ups": MAX_PENDING_LEVEL_UPS}
 RESOURCES = (
     "hp", *SPELL_SLOTS, "inspiration", "hit_dice", "action_surge", "second_wind", "arcane_recovery",
     "indomitable", "superiority_dice", "channel_divinity", "wild_shape", "lay_on_hands", "cleansing_touch",
 )
 PARTY_NUMBERS = {
     "ac", "gold", "silver", "level", "speed", "spell_dc", "xp", "initiative_bonus", "spell_attack",
-    "temp_hp", *RESOURCES, *("max_" + field for field in RESOURCES),
+    "temp_hp", "pending_level_ups", *RESOURCES, *("max_" + field for field in RESOURCES),
 }
-PARTY_TEXT = {"status", "location", "inspiration_die"}
+PARTY_TEXT = {"status", "location", "inspiration_die", "milestone_reason"}
 PARTY_SIGNED = {"initiative_bonus", "spell_attack"}
 SCENE_TEXT = {"location", "time", "weather", "description", "background_prompt", "next_actor"}
 SCENE_ROSTERS = ("prisoners", "initiative", "enemies")
@@ -27,6 +31,14 @@ ROSTER_NUMBERS = {"hp", "max_hp", "ac", "initiative"}
 ROSTER_TEXT = {"id", "name", "status"}
 MAX_DIAGNOSTICS = 16
 FIELD = re.compile(r"[^\W\d][\w-]{0,49}\Z")
+WEATHER_PLACEHOLDER = re.compile(
+    r"未记录|未知|未说明|未提及|未明确|暂无|无记录|待定|无天气|不详|"
+    r"\b(?:unknown|unrecorded|not recorded|unspecified|n/a|none|tbd)\b", re.I | re.ASCII,
+)
+
+
+def is_missing_weather(value):
+    return not isinstance(value, str) or not value.strip() or bool(WEATHER_PLACEHOLDER.search(value))
 
 
 def safe_path(path):
@@ -87,7 +99,11 @@ def mechanics_contract(state):
             "inventory": "text list; inventory[index] can replace an existing entry",
         },
         "integer_bounds": [0, 10000],
-        "party_integer_bounds": {"xp": [0, MAX_PARTY_XP]},
+        "party_integer_bounds": {field: [0, maximum] for field, maximum in PARTY_NUMBER_MAXIMA.items()},
+        "party_text_max_lengths": {"milestone_reason": MAX_MILESTONE_REASON},
+        "party_level_managed_indices": [index for index, actor in enumerate(state["party"])
+                                        if isinstance(actor, dict) and has_class_template(actor)],
+        "party_progression_constraint": "level + pending_level_ups <= 20",
         "signed_integer_bounds": [-30, 10000],
         "text_max_length": 4000,
         "text_list_max_entries": 500,
@@ -112,11 +128,11 @@ def expected_fields(fields):
     return "可编辑字段之一：" + "、".join(sorted(fields))
 
 
-def check_text(value, path, report):
+def check_text(value, path, report, maximum=4000):
     if not isinstance(value, str):
-        report(path, "wrong_type", f"收到{value_kind(value)}", "长度不超过 4000 字符的字符串")
-    elif len(value) > 4000:
-        report(path, "too_long", "字符串过长", "长度不超过 4000 字符")
+        report(path, "wrong_type", f"收到{value_kind(value)}", f"长度不超过 {maximum} 字符的字符串")
+    elif len(value) > maximum:
+        report(path, "too_long", "字符串过长", f"长度不超过 {maximum} 字符")
 
 
 def check_number(value, path, report, minimum=0, maximum=10000):
@@ -178,7 +194,7 @@ def check_roster(value, path, report):
                    f"不超过同一角色的 max_hp（{maximum}）")
 
 
-def check_value(path, value, report):
+def check_value(path, value, report, *, replay_saved=False):
     root, *rest = path
     field = path[-1]
     if root == "inventory":
@@ -193,18 +209,21 @@ def check_value(path, value, report):
             report(path, "invalid_path", "队伍路径层级无效", "party[index].field")
         elif field in PARTY_NUMBERS:
             check_number(value, path, report, -30 if field in PARTY_SIGNED else 0,
-                         MAX_PARTY_XP if field == "xp" else 10000)
+                         PARTY_NUMBER_MAXIMA.get(field, 10000))
         elif field == "accompanying":
             if type(value) is not bool:
                 report(path, "wrong_type", f"收到{value_kind(value)}", "布尔值 true 或 false")
         elif field in PARTY_TEXT:
-            check_text(value, path, report)
+            check_text(value, path, report, MAX_MILESTONE_REASON if field == "milestone_reason" else 4000)
         else:
             report(path, "forbidden_field", "该队伍字段不可编辑", expected_fields(PARTY_NUMBERS | PARTY_TEXT | {"accompanying"}))
     elif root != "scene":
         report(path, "forbidden_root", "该状态分区不可编辑", "party、scene 或 inventory")
     elif len(rest) == 1 and field in SCENE_FIELDS:
-        if field in SCENE_TEXT:
+        if field == "weather" and not replay_saved and is_missing_weather(value):
+            report(path, "invalid_weather", "天气不得留空或填写「未记录」「未知」等占位词",
+                   "填写符合当前时间、地点与氛围的具体天气")
+        elif field in SCENE_TEXT:
             check_text(value, path, report)
         elif field == "in_combat":
             if type(value) is not bool:
@@ -278,7 +297,24 @@ def check_caps(state, changed, report):
                            f"资源超过 {cap_field}", f"不超过 {field_path(cap_path)}（{maximum}）")
 
 
-def apply_mechanics(state, resolution, *, fresh=False):
+def check_progression_caps(state, changed, report):
+    for index, actor in enumerate(state["party"]):
+        if not isinstance(actor, dict):
+            continue
+        pending_path = ("party", index, "pending_level_ups")
+        level_path = ("party", index, "level")
+        pending = actor.get("pending_level_ups", 0)
+        if pending_path not in changed and (level_path not in changed or not pending):
+            continue
+        level = actor.get("level")
+        if type(level) is int and type(pending) is int and level + pending > 20:
+            change_index = max(changed[path] for path in (pending_path, level_path) if path in changed)
+            report(change_index, pending_path, "progression_cap", "当前等级加待用升级资格超过 20",
+                   "level 与 pending_level_ups 相加不超过 20")
+
+
+def apply_mechanics(state, resolution, *, fresh=False, allow_legacy_level_edits=False, replay_saved=False):
+    """Validate a ruling, preserving legacy weather and level writes when replaying a saved ruling."""
     errors = []
 
     def report(index, path, code, reason, expected):
@@ -329,13 +365,24 @@ def apply_mechanics(state, resolution, *, fresh=False):
             invalid(path, "missing_value", "缺少 value", "该字段的新绝对值")
             continue
         value = change["value"]
-        check_value(path, value, invalid)
+        check_value(path, value, invalid, replay_saved=replay_saved)
         if len(errors) != prior_errors:
             continue
         container = find_container(edited, path, invalid)
         if container is not None:
+            if (not (allow_legacy_level_edits or replay_saved) and path[0] == "party" and path[-1] == "level"
+                    and has_class_template(container)):
+                invalid(path, "level_managed", "职业模板角色的等级由玩家升级流程管理",
+                        "授予 pending_level_ups 或经验值 xp")
+                continue
             container[path[-1]] = deepcopy(value)
             changed[tuple(path)] = index
+
+    scene = state.get("scene")
+    if (not replay_saved and isinstance(scene, dict) and scene.keys() & {"weather", "location", "time", "description"}
+            and is_missing_weather(scene.get("weather")) and is_missing_weather(edited["scene"].get("weather"))):
+        report(None, ["scene", "weather"], "missing_weather", "当前场景天气缺失或仍为占位词",
+               "结合时间、地点、场景描述和近期剧情，在 changes 中自主补充具体天气")
 
     key = resolution.get("visual_key")
     if key is not None:
@@ -345,6 +392,7 @@ def apply_mechanics(state, resolution, *, fresh=False):
             report(None, ["scene", "visual_key"], "invalid_visual_key", "场景图标识格式无效",
                    "null 或 1 至 120 位小写英文字母、数字、横线或下划线")
     check_caps(edited, changed, report)
+    check_progression_caps(edited, changed, report)
     if errors:
         raise MechanicsOutputError(errors, resolution)
     return edited

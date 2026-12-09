@@ -1,6 +1,7 @@
 """Single-campaign rules, narration and commit pipeline."""
 import asyncio
 import logging
+from contextlib import aclosing
 from copy import deepcopy
 
 from .dice import roll
@@ -9,6 +10,7 @@ from .maps import build_map_view, merge_map_positions
 from .mechanics import MechanicsOutputError, SPEAKER_ID, apply_mechanics, field_path, repair_candidate
 from .narration_context import ruling_boundaries
 from .progression import level_up_character, progression_info, update_prepared_spells
+from .runners import narration_roll
 from .script import ScriptParser, strip_dm_prefix
 from .store import DIRECTOR_MODES
 
@@ -22,10 +24,19 @@ PHASES = {
 }
 MAX_AUTOMATIC_CORRECTIONS = 2
 MAX_DIAGNOSTIC_HISTORY = 8
+MAX_NARRATION_ROLL_ROUNDS = 2
+MAX_NARRATION_ROLLS = 4
 
 
 def public_bubbles(bubbles):
     return [{**bubble, "text": strip_dm_prefix(bubble["text"])} for bubble in bubbles]
+
+
+def checkpointed_bubbles(job):
+    return [
+        {"bubble_id": f"b{index}", **bubble}
+        for index, bubble in enumerate(job.get("completed_bubbles", job.get("narration_bubbles", [])), 1)
+    ]
 
 
 def public_turn(record):
@@ -213,8 +224,8 @@ class Engine:
         self.worker = None
         self.media_tasks = set()
         self.media = media_factory(self.on_media)
-        self.live_bubbles = []
         pending = store.pending()
+        self.live_bubbles = checkpointed_bubbles(pending) if pending else []
         if pending and pending["phase"] != "failed":
             pending.update(phase="failed", error="进程已重启，可以从最近的存档点重试。")
             store.checkpoint(pending)
@@ -244,7 +255,7 @@ class Engine:
         progression = {
             actor["id"]: info
             for actor in state["party"]
-            if (info := progression_info(state, actor)) is not None
+            if (info := progression_info(state, actor, self.private.get("ruleset"))) is not None
         }
         return {
             "campaign": {**self.private.get("campaign", {}), "ruleset_id": self.private.get("ruleset", {}).get("id")},
@@ -280,7 +291,7 @@ class Engine:
 
     def presentation_state(self, state, pending):
         if pending and pending["mode"] == "ic" and pending["phase"] in {"narrating", "saving"}:
-            return apply_mechanics(pending["pre_state"], pending["resolution"])
+            return apply_mechanics(pending["pre_state"], pending["resolution"], replay_saved=True)
         return state
 
     async def on_media(self, event):
@@ -418,7 +429,7 @@ class Engine:
                                        or len(request_id) > 128):
             raise ValueError("角色更新需要有效的 request_id。")
         update = level_up_character if kind == "level_up_character" else update_prepared_spells
-        self.store.update_current_state(lambda state: update(state, message))
+        self.store.update_current_state(lambda state: update(state, message, self.private.get("ruleset")))
         self.refresh()
         self.emit("character_updated", to=client, request_id=request_id, character_id=message["character_id"])
 
@@ -486,8 +497,9 @@ class Engine:
             raise ValueError("只能重生成当前最新的剧情回合。")
         job = {
             key: latest[key]
-            for key in ("id", "request_id", "mode", "text", "pre_state", "resolution", "rolls")
+            for key in ("id", "request_id", "mode", "text", "pre_state", "resolution")
         }
+        job["rolls"] = [result for result in latest["rolls"] if result.get("source") != "narration"]
         job.update(regenerate=True, preset=self.store.setting("preset"), phase="narrating", error=None,
                    director_mode=self.store.setting("director_mode"),
                    worldbook_requested=latest.get("worldbook_requested", []),
@@ -516,10 +528,7 @@ class Engine:
         self.start(job)
 
     def start(self, job):
-        self.live_bubbles = [
-            {"bubble_id": f"saved{index}", **bubble}
-            for index, bubble in enumerate(job.get("completed_bubbles", []))
-        ]
+        self.live_bubbles = checkpointed_bubbles(job)
         self.worker = asyncio.create_task(self.run(job))
         self.refresh()
 
@@ -620,7 +629,9 @@ class Engine:
             elif job["rolls"]:
                 self.emit("dice_results", turn_id=job["id"], rolls=job["rolls"])
 
-            ruled = apply_mechanics(job["pre_state"], job["resolution"]) if is_ic else job["pre_state"]
+            ruled = job["pre_state"]
+            if is_ic:
+                ruled = apply_mechanics(ruled, job["resolution"], replay_saved=True)
             if "completed_bubbles" in job:
                 bubbles = job["completed_bubbles"]
             else:
@@ -691,7 +702,7 @@ class Engine:
             message = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else "本轮处理失败，可重试。"
             job.update(phase="failed", error=message[:600])
             self.store.checkpoint(job)
-            self.live_bubbles = []
+            self.live_bubbles = checkpointed_bubbles(job)
             self.refresh()
             extra = {"diagnostics": exc.diagnostics} if isinstance(exc, MechanicsOutputError) else {}
             self.emit("error", message=job["error"], phase="failed", recoverable=True, **extra)
@@ -709,51 +720,87 @@ class Engine:
         self.start_queued()
 
     async def narrate(self, job, state, context, action):
-        aliases = {item["name"]: item["id"] for item in state["party"] + state["npcs"]}
-        parser = ScriptParser(aliases, player=next(iter(state["party"]), None),
-                              waterdeep=self.private.get("campaign_id", "waterdeep-tidebell") == "waterdeep-tidebell")
-        bubbles = {}
-
-        def deliver(events):
-            for event in events:
-                event = dict(event)
-                kind = event.pop("type")
-                bubble_id = event["bubble_id"]
-                if kind == "bubble_start":
-                    speaker = event["speaker_id"].lower()
-                    character = next(
-                        (item for item in state["party"] + state["npcs"] if item["id"] == speaker),
-                        None,
-                    )
-                    name = character["name"] if character else event["speaker_name"]
-                    event.update(speaker_id=speaker, name=name, speaker_name=name)
-                    bubbles[bubble_id] = {"speaker_id": speaker, "name": name, "text": ""}
-                    self.live_bubbles.append({"bubble_id": bubble_id, **bubbles[bubble_id]})
-                    if job["mode"] == "ic" and self.store.setting("auto_images"):
-                        self.schedule_media(state, {speaker})
-                elif kind == "bubble_delta":
-                    bubbles[bubble_id]["text"] += event["delta"]
-                    self.live_bubbles[-1]["text"] += event["delta"]
-                self.emit(kind, turn_id=job["id"], **event)
-
-        def speak_dm(bubble_id, text):
-            deliver([
-                {"type": "bubble_start", "bubble_id": bubble_id, "speaker_id": "dm",
-                 "speaker_name": "地下城主"},
-                {"type": "bubble_delta", "bubble_id": bubble_id, "delta": text},
-                {"type": "bubble_end", "bubble_id": bubble_id},
-            ])
-
-        if job["mode"] == "ic":
-            resolution = {**job["resolution"], **ruling_boundaries(job["resolution"]), "rolls": job["rolls"]}
-            async for chunk in self.runner.narrate(state, context, action, resolution):
-                deliver(parser.feed(chunk))
-            deliver(parser.finish())
-        else:
+        if job["mode"] == "ooc":
             answer = strip_dm_prefix(job["resolution"].get("summary", "").strip())
             if answer:
-                speak_dm("b1", answer)
-        return [bubble for bubble in bubbles.values() if bubble["text"].strip()]
+                for event in (
+                    {"type": "bubble_start", "bubble_id": "b1", "speaker_id": "dm", "speaker_name": "地下城主"},
+                    {"type": "bubble_delta", "bubble_id": "b1", "delta": answer},
+                    {"type": "bubble_end", "bubble_id": "b1"},
+                ):
+                    self.deliver_bubble(job, state, event)
+            return self.live_bubbles
+
+        while await self.narrate_segment(job, state, context, action):
+            pass
+        return self.live_bubbles
+
+    async def narrate_segment(self, job, state, context, action):
+        aliases = {item["name"]: item["id"] for item in state["party"] + state["npcs"]}
+        parser = ScriptParser(
+            aliases, player=next(iter(state["party"]), None), start_index=len(self.live_bubbles),
+            waterdeep=self.private.get("campaign_id", "waterdeep-tidebell") == "waterdeep-tidebell",
+        )
+        rounds = job.get("narration_roll_rounds", 0)
+        remaining = 0
+        if rounds < MAX_NARRATION_ROLL_ROUNDS:
+            remaining = MAX_NARRATION_ROLLS - sum(result.get("source") == "narration" for result in job["rolls"])
+        segment_context = {**context, "narration_continuation": {
+            "prior_narration": public_bubbles(self.live_bubbles),
+            "new_rolls": job.get("narration_new_rolls", []),
+            "remaining_rolls": remaining,
+            "can_request_rolls": remaining > 0,
+        }}
+        resolution = {**job["resolution"], **ruling_boundaries(job["resolution"]), "rolls": job["rolls"]}
+        new_rolls = []
+
+        def consume(events):
+            for event in events:
+                if event["type"] == "roll_request":
+                    if len(new_rolls) >= remaining:
+                        LOG.warning("Turn %s ignored narration dice request above the limit", job["id"])
+                        continue
+                    try:
+                        result = narration_roll(state, event["raw"])
+                    except ValueError as exc:
+                        LOG.warning("Turn %s ignored invalid narration dice request: %s", job["id"], exc)
+                        continue
+                    new_rolls.append(result)
+                    # Keep each accepted result durable while waiting for adjacent requests.
+                    job.update(
+                        rolls=[*job["rolls"], result], narration_roll_rounds=rounds + 1,
+                        narration_bubbles=deepcopy(self.live_bubbles), narration_new_rolls=new_rolls.copy(),
+                    )
+                    self.store.checkpoint(job)
+                    self.emit("dice_results", turn_id=job["id"], rolls=job["rolls"])
+                elif new_rolls:
+                    return False
+                else:
+                    self.deliver_bubble(job, state, event)
+            return True
+
+        async with aclosing(self.runner.narrate(state, segment_context, action, resolution)) as stream:
+            async for chunk in stream:
+                if not consume(parser.feed(chunk)):
+                    break
+            else:
+                consume(parser.finish())
+        return bool(new_rolls)
+
+    def deliver_bubble(self, job, state, event):
+        event = dict(event)
+        kind = event.pop("type")
+        if kind == "bubble_start":
+            speaker = event["speaker_id"].lower()
+            character = next((item for item in state["party"] + state["npcs"] if item["id"] == speaker), None)
+            name = character["name"] if character else event["speaker_name"]
+            event.update(speaker_id=speaker, name=name, speaker_name=name)
+            self.live_bubbles.append({"bubble_id": event["bubble_id"], "speaker_id": speaker, "name": name, "text": ""})
+            if job["mode"] == "ic" and self.store.setting("auto_images"):
+                self.schedule_media(state, {speaker})
+        elif kind == "bubble_delta":
+            self.live_bubbles[-1]["text"] += event["delta"]
+        self.emit(kind, turn_id=job["id"], **event)
 
 
 def positive_id(value, *, allow_zero=False):

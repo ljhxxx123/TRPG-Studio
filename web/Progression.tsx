@@ -4,14 +4,24 @@ import {ArrowLeft, ArrowUp, BookOpen, Dices} from "lucide-react";
 export type Ability = "STR" | "DEX" | "CON" | "INT" | "WIS" | "CHA";
 export const abilityNames: Record<Ability, string> = {STR: "力量", DEX: "敏捷", CON: "体质", INT: "智力", WIS: "感知", CHA: "魅力"};
 const abilities = Object.keys(abilityNames) as Ability[];
-export type ProgressionSpell = {name: string; level: number; ritual?: boolean; casting_time?: string; range?: string; summary?: string};
+export type ProgressionSpell = {
+  name: string; level: number; ritual?: boolean; casting_time?: string; range?: string; summary?: string;
+  classes?: string[]; aliases?: string[]; school?: string;
+};
+type SpellListSource = {id: string; name: string; total_spells: number};
+type SpellChoices = {
+  cantrip_options?: ProgressionSpell[];
+  spell_options?: ProgressionSpell[];
+  magical_secrets_count?: number;
+};
 export type SpellSlots = Partial<Record<`spell_slots_lv${number}` | `max_spell_slots_lv${number}`, number>>;
 
 type ExperienceProgression = {
   next_level?: number | null; xp_mode: string; xp: number | null;
   current_level_xp?: number; next_level_xp?: number | null;
+  pending_level_ups?: number; milestone_reason?: string;
 };
-export type Progression = ExperienceProgression & {
+export type Progression = ExperienceProgression & SpellChoices & {
   xp_only?: false; can_level_up: boolean; reason?: string;
   fixed_hp: number; rolled_hp: number; hit_die: number | string; con_modifier: number; following_level_xp?: number | null;
   next_proficiency_bonus: number; next_spell_slots?: number[]; next_resources?: Record<string, number | string | boolean>;
@@ -20,7 +30,8 @@ export type Progression = ExperienceProgression & {
   expertise_count: number; expertise_options: string[];
   preparation_limit?: number | null; preparation_formula?: string; preparation_options?: ProgressionSpell[];
   spellcasting_mode?: "known" | "spellbook" | "prepared" | "none";
-  subclass_previews?: Record<string, Pick<Progression, "features" | "new_cantrip_count" | "new_spell_count" | "max_spell_level" | "next_spell_slots" | "next_resources">>;
+  spell_list_source?: SpellListSource | null;
+  subclass_previews?: Record<string, SpellChoices & Pick<Progression, "features" | "new_cantrip_count" | "new_spell_count" | "max_spell_level" | "next_spell_slots" | "next_resources">>;
 };
 export type ProgressionProjection = Progression | (ExperienceProgression & {xp_only: true; can_level_up: false});
 
@@ -29,12 +40,14 @@ type Person = SpellSlots & {
   hit_die_type?: string; hit_dice?: number; max_hit_dice?: number; subclass?: string;
   attributes?: Partial<Record<Ability, number>>; knownSpells: string[]; existingSpellNames: string[]; prepared_spells?: string[];
 };
+type SpellSubmission = Pick<ProgressionSpell, "name" | "level" | "ritual" | "casting_time" | "range" | "summary">
+  & {from_catalog?: true};
 type LevelUp = {
   type: "level_up_character"; character_id: string; expected_level: number; hp_mode: "fixed" | "roll";
   ability_increases?: Partial<Record<Ability, number>>; feat?: {name: string; summary: string}; subclass?: string;
   custom_features?: Array<{name: string; summary: string}>; expertise?: string[];
-  new_cantrips: ProgressionSpell[]; new_spells: ProgressionSpell[];
-  replace_spell?: {old: string; new: ProgressionSpell};
+  new_cantrips: SpellSubmission[]; new_spells: SpellSubmission[];
+  replace_spell?: {old: string; new: SpellSubmission};
 };
 type Prepare = {type: "update_prepared_spells"; character_id: string; expected_level: number; prepared_spells: string[]};
 export type CharacterCommand = LevelUp | Prepare;
@@ -46,19 +59,29 @@ export function spellSlots(person: SpellSlots) {
   return rings.map(level => ({level, current: person[`spell_slots_lv${level}`], max: person[`max_spell_slots_lv${level}`]}));
 }
 
-export function xpLabel(info: ExperienceProgression) {
+export function xpLabel(info: ProgressionProjection) {
   if (info.next_level == null) return info.xp == null ? "已满级" : `已满级 · ${info.xp} XP`;
-  return info.xp == null ? "里程碑" : `${info.xp} / ${info.next_level_xp ?? "—"} XP`;
+  if (info.xp_mode === "milestone") return canLevelUp(info) ? "里程碑 · 可升级" : "里程碑 · 等待剧情推进";
+  const xp = info.xp == null ? "经验值 —" : `${info.xp} / ${info.next_level_xp ?? "—"} XP`;
+  return canLevelUp(info) ? `${xp} · 可升级` : xp;
 }
 
-export function XpTrack({info}: {info: ProgressionProjection}) {
+export function canLevelUp(info?: ProgressionProjection) {
+  return !!info && !info.xp_only && info.next_level != null && info.can_level_up === true;
+}
+
+export function XpTrack({info, showMilestoneReason = true}: {info: ProgressionProjection; showMilestoneReason?: boolean}) {
   const floor = info.current_level_xp ?? 0;
   const span = Math.max(1, (info.next_level_xp ?? floor + 1) - floor);
   const value = Math.min(span, Math.max(0, (info.xp ?? 0) - floor));
-  const ready = !info.xp_only && info.next_level != null && info.xp != null && info.next_level_xp != null && info.xp >= info.next_level_xp;
-  const label = `${xpLabel(info)}${ready ? " · 可升级" : ""}`;
-  return <div className={`xp-summary${ready ? " xp-ready" : ""}`}><span>{label}</span>{info.xp != null && info.next_level_xp != null &&
-    <progress aria-label="升级经验进度" aria-valuetext={label} value={value} max={span}/>}</div>;
+  const ready = canLevelUp(info);
+  const label = xpLabel(info);
+  return <div className={`xp-summary${ready ? " xp-ready" : ""}`}><span>{label}</span>
+    {showMilestoneReason && ready && info.xp_mode === "milestone" && info.milestone_reason &&
+      <small>{info.milestone_reason}</small>}
+    {info.xp_mode !== "milestone" && info.xp != null && info.next_level_xp != null &&
+      <progress aria-label="升级经验进度" aria-valuetext={label} value={value} max={span}/>}
+  </div>;
 }
 
 type FormProps = {
@@ -158,20 +181,105 @@ function LevelPreview({person, info, mode, conIncrease, resourceValues}: {
 }
 
 const emptySpell = (level: number): ProgressionSpell => ({name: "", level, ritual: false});
-const named = (spell: ProgressionSpell) => ({...spell, name: spell.name.trim(), casting_time: spell.casting_time?.trim(),
-  range: spell.range?.trim(), summary: spell.summary?.trim()});
-function SpellFields({label, spell, max, change}: {label: string; spell: ProgressionSpell; max: number; change: (spell: ProgressionSpell) => void}) {
+const cleanSpellName = (name: string) => name.trim().replace(/(?:（仪式）|\(仪式\))$/, "").trim();
+const spellKey = (name: string) => cleanSpellName(name).toLowerCase();
+const spellSubmission = (spell: ProgressionSpell, fromCatalog: boolean): SpellSubmission => ({
+  name: cleanSpellName(spell.name), level: spell.level, ritual: !!spell.ritual, casting_time: spell.casting_time?.trim(),
+  range: spell.range?.trim(), summary: spell.summary?.trim(), from_catalog: fromCatalog ? true : undefined,
+});
+const ringLabel = (level: number) => level === 0 ? "戏法" : `${level} 环`;
+
+function SpellFields({label, spell, levels, change}: {
+  label: string; spell: ProgressionSpell; levels: number[]; change: (spell: ProgressionSpell) => void;
+}) {
   return <><div className="learn-spell">
-    <label>{label}<input value={spell.name} maxLength={80} onChange={event => change({...spell, name: event.target.value})}/></label>
-    {max > 0 && <><label>环位<select value={spell.level} onChange={event => change({...spell, level: Number(event.target.value)})}>
-      {rings.slice(0, max).map(level => <option key={level} value={level}>{level} 环</option>)}
-    </select></label><label className="ritual-toggle"><input type="checkbox" checked={!!spell.ritual}
-      onChange={event => change({...spell, ritual: event.target.checked})}/> 仪式</label></>}
+    <label>法术名称<input value={spell.name} maxLength={80} onChange={event => change({...spell, name: event.target.value})}/></label>
+    {(levels.length !== 1 || levels[0] !== spell.level) && <label>环阶<select value={spell.level}
+      onChange={event => change({...spell, level: Number(event.target.value), ritual: Number(event.target.value) > 0 && spell.ritual})}>
+      {!levels.includes(spell.level) && <option value={spell.level} disabled>{ringLabel(spell.level)}（当前不可选）</option>}
+      {levels.map(level => <option key={level} value={level}>{ringLabel(level)}</option>)}
+    </select></label>}
+    {spell.level > 0 && <label className="ritual-toggle"><input type="checkbox" checked={!!spell.ritual}
+      onChange={event => change({...spell, ritual: event.target.checked})}/> 仪式</label>}
   </div><details className="learn-spell-details"><summary>补充{label}细节</summary><div className="progression-fields">
     <label>施法时间<input value={spell.casting_time ?? ""} maxLength={80} onChange={event => change({...spell, casting_time: event.target.value})}/></label>
     <label>射程<input value={spell.range ?? ""} maxLength={80} onChange={event => change({...spell, range: event.target.value})}/></label>
     <label>简述<textarea rows={2} value={spell.summary ?? ""} maxLength={500} onChange={event => change({...spell, summary: event.target.value})}/></label>
   </div></details></>;
+}
+
+type SpellDraft = {kind: "catalog"; name: string; sourceId?: string} | {kind: "custom"; spell: ProgressionSpell};
+type SpellSlot = {
+  id: string; label: string; levels: number[]; options: ProgressionSpell[]; draft?: SpellDraft;
+};
+
+function resolveSpell(slot: SpellSlot, sourceId?: string) {
+  if (slot.draft?.kind === "custom") return slot.draft.spell;
+  if (slot.draft?.kind === "catalog" && slot.draft.sourceId === sourceId) {
+    const name = slot.draft.name;
+    return slot.options.find(option => option.name === name && slot.levels.includes(option.level));
+  }
+}
+
+function SpellPicker({slot, spell, sourceId, isReserved, change}: {
+  slot: SpellSlot; spell: ProgressionSpell | undefined; sourceId?: string; isReserved: (name: string) => boolean;
+  change: (draft?: SpellDraft) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [level, setLevel] = useState("");
+  const [ritualOnly, setRitualOnly] = useState(false);
+  const catalogOptions = slot.options.filter(option => slot.levels.includes(option.level));
+  const catalogMode = slot.draft?.kind !== "custom" && !!catalogOptions.length;
+  const catalogLevels = [...new Set(catalogOptions.map(option => option.level))].sort((a, b) => a - b);
+  const ring = catalogLevels.some(value => String(value) === level) ? level : "";
+  const search = query.trim().toLowerCase();
+  const visible = catalogOptions.filter(option => (!ring || String(option.level) === ring)
+    && (!ritualOnly || option.ritual) && [option.name, ...(option.aliases ?? []), option.summary].join(" ").toLowerCase().includes(search));
+  const selectedInList = visible.some(option => option.name === spell?.name);
+  const stale = slot.draft?.kind === "catalog" && !spell;
+  return <fieldset className="spell-picker">
+    <legend>{slot.label}</legend>
+    <div className="progression-choices" aria-label={`${slot.label}的输入方式`}>
+      <button type="button" aria-pressed={catalogMode} disabled={!catalogOptions.length} onClick={() => {
+        if (!catalogMode) change();
+      }}>从规则书选择</button>
+      <button type="button" aria-pressed={!catalogMode} onClick={() => {
+        if (catalogMode) change({kind: "custom", spell: spell ?? emptySpell(slot.levels[0] ?? 1)});
+      }}>自定义编辑</button>
+      {(spell?.name || stale) && <button type="button" onClick={() => change(catalogMode || stale ? undefined
+        : {kind: "custom", spell: emptySpell(slot.levels[0] ?? 1)})}>清空</button>}
+    </div>
+    {stale && <p className="hint" role="status">原选择在当前规则集或子职下已不可用，请清空或重新选择。</p>}
+    {!catalogOptions.length && <p className="hint">规则书没有适用于此栏位的法术，可自定义录入。</p>}
+    {catalogMode ? <>
+      <div className="progression-fields">
+        <label>搜索名称或简述<input type="search" value={query} onChange={event => setQuery(event.target.value)}/></label>
+        {slot.levels.some(value => value > 0) && <label>筛选环阶<select value={ring} onChange={event => setLevel(event.target.value)}>
+          <option value="">全部环阶</option>{catalogLevels.map(value => <option key={value} value={value}>{ringLabel(value)}</option>)}
+        </select></label>}
+      </div>
+      {catalogOptions.some(option => option.ritual) && <label className="spell-picker-ritual">
+        <input type="checkbox" checked={ritualOnly} onChange={event => setRitualOnly(event.target.checked)}/> 仅显示仪式法术
+      </label>}
+      <label>规则书法术<select value={spell?.name ?? ""} onChange={event => {
+        const name = event.target.value;
+        change(name ? {kind: "catalog", name, sourceId} : undefined);
+      }}>
+        <option value="">请选择法术</option>
+        {spell && !selectedInList && <option value={spell.name}>{spell.name}（当前选择）</option>}
+        {visible.map(option => <option key={option.name} value={option.name} disabled={isReserved(option.name)}>
+          {[option.name, ringLabel(option.level), option.school, option.ritual && "仪式", isReserved(option.name) && "已占用"].filter(Boolean).join(" · ")}
+        </option>)}
+      </select></label>
+      {!visible.length && <p className="hint" role="status">没有符合筛选条件的法术。</p>}
+      {spell && <div className="spell-picker-summary">
+        <strong>{spell.name}</strong>
+        <small>{[ringLabel(spell.level), spell.school, spell.ritual && "仪式", spell.casting_time, spell.range].filter(Boolean).join(" · ")}</small>
+        {spell.summary && <p>{spell.summary}</p>}
+      </div>}
+    </> : <SpellFields label={slot.label} spell={spell ?? emptySpell(slot.levels[0] ?? 1)} levels={slot.levels}
+      change={value => change({kind: "custom", spell: value})}/>}
+  </fieldset>;
 }
 
 function AbilitySelect({label, selected, changed, disabled}: {
@@ -191,16 +299,38 @@ export function LevelUpForm({person, info: baseInfo, submit, request, unavailabl
   const [subclass, setSubclass] = useState("");
   const [customFeatures, changeCustomFeatures] = useState<Array<{name: string; summary: string}>>([]);
   const [expertise, setExpertise] = useState<string[]>([]);
-  const [cantripDrafts, setCantripDrafts] = useState<Record<number, ProgressionSpell>>({});
-  const [spellDrafts, setSpellDrafts] = useState<Record<number, ProgressionSpell>>({});
+  const [spellDrafts, setSpellDrafts] = useState<Record<string, SpellDraft | undefined>>({});
   const [oldSpell, setOldSpell] = useState("");
-  const [replacement, setReplacement] = useState(emptySpell(1));
   const subclassPreview = baseInfo.subclass_previews?.[subclass.trim()];
   const info = {...baseInfo, ...subclassPreview, features: [...baseInfo.features, ...(subclassPreview?.features ?? [])]};
-  const cantrips = Array.from({length: info.new_cantrip_count}, (_, index) => cantripDrafts[index] ?? emptySpell(0));
-  const spells = Array.from({length: info.new_spell_count}, (_, index) => {
-    const draft = spellDrafts[index] ?? emptySpell(1);
-    return {...draft, level: Math.min(draft.level, info.max_spell_level)};
+  const sourceId = info.spell_list_source?.id;
+  const spellLevels = rings.slice(0, info.max_spell_level);
+  const secretCount = Math.min(info.magical_secrets_count ?? 0, info.new_spell_count);
+  const cantripOptions = info.cantrip_options ?? [];
+  const spellOptions = info.spell_options ?? [];
+  const secretOptions = [...cantripOptions, ...spellOptions];
+  const bardOptions = (options: ProgressionSpell[]) => secretCount ? options.filter(option => option.classes?.includes("bard")) : options;
+  const makeSlot = (id: string, label: string, levels: number[], options: ProgressionSpell[] = []): SpellSlot =>
+    ({id, label, levels, options, draft: spellDrafts[id]});
+  const cantripSlots = Array.from({length: info.new_cantrip_count}, (_, index) =>
+    makeSlot(`cantrip-${index}`, `新戏法 ${index + 1}`, [0], bardOptions(cantripOptions)));
+  const learnedSlots = Array.from({length: info.new_spell_count - secretCount}, (_, index) =>
+    makeSlot(`spell-${index}`, `新法术 ${index + 1}`, spellLevels, bardOptions(spellOptions)));
+  const secretSlots = Array.from({length: secretCount}, (_, index) =>
+    makeSlot(`secret-${index}`, `魔法奥秘 ${index + 1}`, [0, ...spellLevels], secretOptions));
+  const oldSelection = info.can_replace_spell && person.knownSpells.includes(oldSpell) ? oldSpell : "";
+  const replacementSlot = oldSelection
+    ? makeSlot("replacement", "替换为", spellLevels, bardOptions(spellOptions)) : undefined;
+  const slots = [...cantripSlots, ...learnedSlots, ...secretSlots, ...(replacementSlot ? [replacementSlot] : [])];
+  const aliasIndex = new Map<string, ProgressionSpell>();
+  for (const option of secretOptions) {
+    for (const name of [option.name, ...(option.aliases ?? [])]) aliasIndex.set(spellKey(name), option);
+  }
+  const reserveKey = (name: string) => spellKey(aliasIndex.get(spellKey(name))?.name ?? name);
+  const resolve = (slot: SpellSlot) => resolveSpell(slot, sourceId);
+  const collect = (choices: SpellSlot[]) => choices.flatMap(slot => {
+    const spell = resolve(slot);
+    return spell && cleanSpellName(spell.name) ? [spellSubmission(spell, slot.draft?.kind === "catalog")] : [];
   });
   const increase = asiMode === "single" ? 2 : 1;
   const abilityIncreases: Partial<Record<Ability, number>> = {};
@@ -209,13 +339,25 @@ export function LevelUpForm({person, info: baseInfo, submit, request, unavailabl
   const fits = (ability: Ability, points: number) => (person.attributes?.[ability] ?? 10) + points <= 20;
   const asiValid = !info.asi || (asiMode === "feat" ? !!feat.name.trim() && !!feat.summary.trim()
     : !!first && fits(first, increase) && (asiMode !== "split" || (!!second && second !== first && fits(second, 1))));
-  const newCantrips = cantrips.map(named).filter(spell => spell.name);
-  const newSpells = spells.map(named).filter(spell => spell.name);
-  const learned = [...newCantrips, ...newSpells, ...(oldSpell ? [named(replacement)] : [])];
-  const known = new Set(person.existingSpellNames.map(name => name.toLowerCase()));
-  const names = learned.map(spell => spell.name.toLowerCase());
-  const spellsValid = names.every(name => name && !known.has(name)) && new Set(names).size === names.length;
-  const valid = info.can_level_up && person.level != null && asiValid && spellsValid && expertise.length <= (info.expertise_count ?? 0)
+  const newCantrips = collect(cantripSlots);
+  const newSpells = collect([...learnedSlots, ...secretSlots]);
+  const replacement = replacementSlot && resolve(replacementSlot);
+  const known = new Set([...person.existingSpellNames, ...(person.prepared_spells ?? [])].map(reserveKey));
+  const names = collect(slots).map(spell => reserveKey(spell.name));
+  const duplicate = names.some(name => known.has(name)) || new Set(names).size !== names.length;
+  const illegal = slots.some(slot => {
+    const spell = resolve(slot);
+    if (!spell || !cleanSpellName(spell.name)) return slot.draft?.kind === "catalog";
+    return !slot.levels.includes(spell.level);
+  });
+  const replacementReady = !oldSelection || !!(replacement && cleanSpellName(replacement.name));
+  function renderSlot(slot: SpellSlot) {
+    const reserved = new Set([...known, ...collect(slots.filter(other => other.id !== slot.id)).map(spell => reserveKey(spell.name))]);
+    return <SpellPicker key={`${sourceId ?? ""}-${slot.id}`} slot={slot} spell={resolve(slot)} sourceId={sourceId}
+      isReserved={name => reserved.has(reserveKey(name))} change={draft => setSpellDrafts(items => ({...items, [slot.id]: draft}))}/>;
+  }
+  const valid = info.can_level_up && person.level != null && asiValid && !duplicate && !illegal && replacementReady
+    && expertise.length <= (info.expertise_count ?? 0)
     && customFeatures.every(feature => feature.name.trim() || !feature.summary.trim());
   const blocked = unavailable || (!info.can_level_up ? info.reason || "尚未达到升级条件。" : undefined);
   if (info.next_level == null) return <FormShell title="已满级" person={person} back={back}>
@@ -231,7 +373,9 @@ export function LevelUpForm({person, info: baseInfo, submit, request, unavailabl
         subclass: subclass.trim() || undefined,
         custom_features: customFeatures.filter(feature => feature.name.trim()).map(feature => ({name: feature.name.trim(), summary: feature.summary.trim()})),
         expertise: expertise.length ? expertise : undefined, new_cantrips: newCantrips, new_spells: newSpells,
-        replace_spell: oldSpell ? {old: oldSpell, new: named(replacement)} : undefined,
+        replace_spell: oldSelection && replacement ? {
+          old: oldSelection, new: spellSubmission(replacement, replacementSlot?.draft?.kind === "catalog"),
+        } : undefined,
       });
     }}>
       <div className="progression-scroll">
@@ -274,16 +418,19 @@ export function LevelUpForm({person, info: baseInfo, submit, request, unavailabl
           <button type="button" className="progression-add" disabled={customFeatures.length >= 12}
             onClick={() => changeCustomFeatures(items => [...items, {name: "", summary: ""}])}>添加自定义特性</button>
         </section>}
-        {(!!cantrips.length || !!spells.length || info.can_replace_spell) && <section className="progression-block"><h3>习得法术</h3>
-          {cantrips.map((spell, index) => <SpellFields key={`cantrip-${index}`} label={`新戏法 ${index + 1}`} spell={spell} max={0}
-            change={value => setCantripDrafts(items => ({...items, [index]: value}))}/>)}
-          {spells.map((spell, index) => <SpellFields key={`spell-${index}`} label={`新法术 ${index + 1}`} spell={spell} max={info.max_spell_level}
-            change={value => setSpellDrafts(items => ({...items, [index]: value}))}/>)}
-          {info.can_replace_spell && <label>替换已知法术（可选）<select value={oldSpell} onChange={event => setOldSpell(event.target.value)}>
+        {(!!slots.length || info.can_replace_spell) && <section className="progression-block"><h3>习得法术</h3>
+          <p className="hint">{info.spell_list_source
+            ? `当前规则书：${info.spell_list_source.name} · ${info.spell_list_source.total_spells} 条法术`
+            : "当前规则集没有法术目录，可自定义录入。"}</p>
+          {info.spell_list_source?.total_spells === 0 && <p className="hint">当前规则书的法术目录为空，可自定义录入。</p>}
+          {[...cantripSlots, ...learnedSlots, ...secretSlots].map(renderSlot)}
+          {info.can_replace_spell && <label>替换已知法术（可选）<select value={oldSelection} onChange={event => setOldSpell(event.target.value)}>
             <option value="">保留已知法术</option>{person.knownSpells.map(name => <option key={name}>{name}</option>)}
           </select></label>}
-          {!!oldSpell && <SpellFields label="替换为" spell={replacement} max={info.max_spell_level} change={setReplacement}/>}
-          {!spellsValid && <p className="hint">请为替换的法术填写名称，并避免重复已知法术。</p>}
+          {replacementSlot && renderSlot(replacementSlot)}
+          {duplicate && <p className="hint" role="alert">法术名称与已掌握的法术或其他栏位重复。</p>}
+          {illegal && <p className="hint" role="alert">请检查所选法术是否符合当前栏位的职业与环阶要求。</p>}
+          {!replacementReady && <p className="hint">请选择替换后的法术或填写名称。</p>}
         </section>}
       </div>
       <SubmitBar label="确认升级" valid={valid} request={request} unavailable={blocked}/>
@@ -292,11 +439,15 @@ export function LevelUpForm({person, info: baseInfo, submit, request, unavailabl
 }
 
 export function PreparationForm({person, info, request, unavailable, submit, back}: FormProps) {
+  return <PreparationChoices key={info.spell_list_source?.id} {...{person, info, request, unavailable, submit, back}}/>;
+}
+
+function PreparationChoices({person, info, request, unavailable, submit, back}: FormProps) {
   const spells = info.preparation_options ?? [];
   const limit = info.preparation_limit ?? 0;
   const allowed = new Set(spells.map(spell => spell.name));
-  const baseline = (person.prepared_spells ?? []).filter(name => allowed.has(name));
-  const [selected, setSelected] = useState<string[]>(baseline);
+  const baseline = person.prepared_spells ?? [];
+  const [selected, setSelected] = useState<string[]>(() => baseline.filter(name => allowed.has(name)));
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const visible = spells.filter(spell => (filter === "all" || filter === "ritual" && spell.ritual
@@ -340,8 +491,10 @@ export function PreparationForm({person, info, request, unavailable, submit, bac
   </FormShell>;
 }
 
-export function ProgressionButton({kind, open}: {kind: ProgressionView; open: () => void}) {
-  return <button className="progression-entry" type="button" onClick={open}>
+export function ProgressionButton({kind, open, disabled, describedBy}: {
+  kind: ProgressionView; open: () => void; disabled?: boolean; describedBy?: string;
+}) {
+  return <button className="progression-entry" type="button" onClick={open} disabled={disabled} aria-describedby={describedBy}>
     {kind === "level" ? <ArrowUp size={16}/> : <BookOpen size={16}/>}{kind === "level" ? "升级" : "准备法术"}
   </button>;
 }

@@ -12,7 +12,7 @@ from server.store import Store
 
 STATE = {
     "party": [{"id": "luten", "name": "露弦", "hp": 19}],
-    "scene": {"description": "夜色", "time": "初秋第 3 日 · 23:59:58"},
+    "scene": {"description": "夜色", "time": "初秋第 3 日 · 23:59:58", "weather": "微风晴朗"},
     "quests": [], "npcs": [], "inventory": [],
     "world": [],
 }

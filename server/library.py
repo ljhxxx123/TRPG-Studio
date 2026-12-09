@@ -1,4 +1,4 @@
-"""Local rules, reusable player sheets, and isolated campaign seeds."""
+﻿"""Local rules, reusable player sheets, and isolated campaign seeds."""
 import hashlib
 import json
 import os
@@ -13,9 +13,10 @@ from .campaign import PROJECT_DIR, SOURCE_DIR
 from .character_bonuses import ABILITY_CODES, CAMPAIGN_ID, SKILL_ABILITIES, recalculate_level_bonuses
 from .mechanics import RESOURCES
 from .progression import (
-    CLASSES, add_progression_defaults, class_resources, preparation_info,
-    spell_entry, spell_slots, spellbook_rituals,
+    CLASSES, add_progression_defaults, canonical_spell, class_resources, preparation_info,
+    spell_entry, spell_keys, spell_slots, spellbook_rituals,
 )
+from .spells_dnd5e_2014 import SPELLS
 
 DEFAULT_RULESET = "dnd5e_2014"
 KINDS = ("rulesets", "characters", "campaigns")
@@ -27,7 +28,7 @@ BUILTIN_RULESET = {
     "description": "使用 2014 年版 D&D 第五版规则。",
     "rules_contract": "使用 2014 年版 D&D 5e 规则进行检定、战斗、施法与休息。",
     "narration_guidance": "以已裁决的结果为准，保留玩家对其角色行动与台词的控制。",
-    "progression_mode": "milestone", "reference_text": "",
+    "progression_mode": "milestone", "reference_text": "", "spells": SPELLS,
 }
 BUILTIN_CHARACTERS = ("luten", "fenwick", "tarka")
 BUILTIN_CAMPAIGN = {
@@ -182,6 +183,17 @@ def character(data):
     if result["id"] == "dm":
         raise ValueError("dm 是预留的叙事者 ID。")
     result["level"] = integer(data.get("level", 1), "等级", 1, 20)
+    pending = integer(data.get("pending_level_ups", 0), "pending_level_ups", 0, 19)
+    if result["level"] + pending > 20:
+        raise ValueError("等级与待升等级之和不得超过 20。")
+    if "pending_level_ups" in data:
+        result["pending_level_ups"] = pending
+    if "milestone_reason" in data:
+        reason = string(data["milestone_reason"], "milestone_reason", 200)
+        if pending and reason:
+            result["milestone_reason"] = reason
+    if "progression_mode" in data:
+        result["progression_mode"] = mode(data["progression_mode"])
     raw_class = data.get("class_id", data.get("class", ""))
     if raw_class != "":
         name = string(raw_class, "职业", 80, required=True)
@@ -301,14 +313,17 @@ def initialize_character(data, state):
     if casting in ("spellbook", "prepared"):
         originals = actor.get("prepared_spells", [])
         pool_field = "spellbook" if casting == "spellbook" else "available_spells"
-        if not actor[pool_field]:
+        if casting == "spellbook" and not actor[pool_field]:
             actor[pool_field] = deepcopy(originals or actor.get("spells", []))
         for field in (pool_field, "prepared_spells", "spells"):
             for value in actor.get(field, []):
                 if isinstance(value, dict) and (entry := spell_entry(actor, value)):
                     actor.setdefault("spell_details", {}).setdefault(entry.pop("name"), entry)
         names = [entry["name"] for value in originals if (entry := spell_entry(actor, value))]
-        limit, choices, _ = preparation_info(actor, slots, casting)
+        validation_actor = actor
+        if casting == "prepared" and not actor[pool_field]:
+            validation_actor = {**actor, pool_field: originals}
+        limit, choices, _ = preparation_info(validation_actor, slots, casting)
         if len(names) != len(set(names)) or names and (
             limit is None or len(names) > limit or not set(names) <= {entry["name"] for entry in choices}
         ):
@@ -320,8 +335,45 @@ def initialize_character(data, state):
         elif cls != "paladin":
             actor["rituals"] = [entry["name"] for entry in choices if entry["ritual"] and entry["name"] in names]
     return actor
+
+
+def catalog_class(value, field):
+    name = string(value, field, 64, required=True)
+    return slug(CLASS_NAMES.get(name, name.casefold()), field)
+
+
+def catalog_spell(value, field):
+    data = object_value(value, field)
+    name = canonical_spell(string(data.get("name", ""), f"{field}.name", 80, required=True))
+    if not name:
+        raise ValueError(f"请填写 {field}.name。")
+    level = integer(data.get("level"), f"{field}.level", 0, 9)
+    ritual = boolean(data.get("ritual", False), f"{field}.ritual")
+    if level == 0 and ritual:
+        raise ValueError(f"{field} 的戏法不能标为仪式。")
+    classes = sequence(data.get("classes"), f"{field}.classes", catalog_class, limit=64)
+    if not classes:
+        raise ValueError(f"{field}.classes 至少须填写一个职业。")
+    result = {"name": name, "level": level, "ritual": ritual, "classes": list(dict.fromkeys(classes))}
+    if "aliases" in data:
+        aliases = sequence(data["aliases"], f"{field}.aliases",
+                           lambda val, label: string(val, label, 80, required=True), limit=50)
+        result["aliases"] = list(dict.fromkeys(aliases))
+    for key, limit in (("school", 80), ("casting_time", 80), ("range", 80), ("summary", 500)):
+        if key in data:
+            result[key] = string(data[key], f"{field}.{key}", limit)
+    return result
+
+
 def ruleset(data):
     data = object_value(data, "规则")
+    spells = sequence(data.get("spells", []), "spells", catalog_spell, limit=2000)
+    names = set()
+    for entry in spells:
+        keys = spell_keys(entry)
+        if "" in keys or names.intersection(keys):
+            raise ValueError("规则集中的法术名称与别名不得为空或重复。")
+        names.update(keys)
     return {
         **identity(data),
         "system": string(data.get("system", "自定义"), "规则系统", 120, required=True),
@@ -329,6 +381,7 @@ def ruleset(data):
         "narration_guidance": string(data.get("narration_guidance", ""), "叙事指引", 20000),
         "reference_text": string(data.get("reference_text", ""), "规则参考", 100000),
         "progression_mode": mode(data.get("progression_mode", "milestone")),
+        "spells": spells,
     }
 
 
@@ -715,11 +768,16 @@ class Library:
             path = SOURCE_DIR / "seed.json"
         elif kind == "characters" and identifier in BUILTIN_CHARACTERS:
             path = PROJECT_DIR / "library" / "characters" / f"{identifier}.json"
-        return json.loads(path.read_text(encoding="utf-8"))
+        item = json.loads(path.read_text(encoding="utf-8"))
+        if kind == "rulesets":
+            item.setdefault("spells", [])
+        return item
 
     def index(self):
-        results = {"rulesets": [deepcopy(BUILTIN_RULESET)], "characters": [], "campaigns": [deepcopy(BUILTIN_CAMPAIGN)]}
         fields = ("id", "name", "description", "system", "ruleset_id", "progression_mode", "class_id", "level")
+        builtin = {key: BUILTIN_RULESET[key] for key in fields if key in BUILTIN_RULESET}
+        builtin["spell_count"] = len(BUILTIN_RULESET["spells"])
+        results = {"rulesets": [builtin], "characters": [], "campaigns": [deepcopy(BUILTIN_CAMPAIGN)]}
         for identifier in BUILTIN_CHARACTERS:
             item = self.get("characters", identifier)
             results["characters"].append({key: item[key] for key in fields if key in item})
@@ -733,7 +791,10 @@ class Library:
                 if identifier in {item["id"] for item in results[kind]}:
                     continue
                 item = self.get(kind, identifier)
-                results[kind].append({key: item[key] for key in fields if key in item})
+                row = {key: item[key] for key in fields if key in item}
+                if kind == "rulesets":
+                    row["spell_count"] = len(item["spells"])
+                results[kind].append(row)
         return results
 
     def normalized(self, kind, data):

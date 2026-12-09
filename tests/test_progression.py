@@ -54,6 +54,8 @@ class ProgressionRulesTests(unittest.TestCase):
 
     def upgrade(self, character_id, **choices):
         character = actor(self.state, character_id)
+        if character.get("progression_mode", self.state.get("progression_mode", "milestone")) != "xp":
+            character["pending_level_ups"] = max(1, character.get("pending_level_ups", 0))
         info = progression_info(self.state, character)
         if info["subclass_options"]:
             choices.setdefault("subclass", info["subclass_options"][0])
@@ -188,7 +190,10 @@ class ProgressionRulesTests(unittest.TestCase):
 
     def test_xp_gates_only_when_selected_and_respects_character_overrides(self):
         tarka = actor(self.state, "tarka")
+        self.assertFalse(progression_info(self.state, tarka)["can_level_up"])
+        tarka["pending_level_ups"] = 1
         self.assertTrue(progression_info(self.state, tarka)["can_level_up"])
+        tarka["pending_level_ups"] = 0
         tarka.pop("xp", None)
         self.state.update(progression_mode="xp", xp=899)
         gate = progression_info(self.state, tarka)
@@ -199,11 +204,11 @@ class ProgressionRulesTests(unittest.TestCase):
         self.state["xp"] = 900
         tarka["xp"] = 899
         self.assertFalse(progression_info(self.state, tarka)["can_level_up"])
-        tarka["progression_mode"] = "milestone"
+        tarka.update(progression_mode="milestone", pending_level_ups=1)
         milestone = progression_info(self.state, tarka)
         self.assertTrue(milestone["can_level_up"])
         self.assertEqual(milestone["xp"], 899)
-        tarka.update(progression_mode="xp", xp=900)
+        tarka.update(progression_mode="xp", xp=900, pending_level_ups=0)
         self.assertTrue(progression_info(self.state, tarka)["can_level_up"])
         tarka["next_level_xp"] = 1500
         custom = progression_info(self.state, tarka)
@@ -324,7 +329,7 @@ class ProgressionWebSocketTests(unittest.TestCase):
 
             def loader():
                 state, private = load_campaign(media_dir=Path(directory, "assets"))
-                actor(state, "tarka")["xp"] = 0
+                actor(state, "tarka").update(xp=0, pending_level_ups=1, milestone_reason="解开潮钟谜团")
                 return state, private
 
             self.enterContext(patch.dict("os.environ", {"TRPG_MODE": "mock", "TRPG_DB_PATH": str(db)}))

@@ -11,7 +11,7 @@ import yaml
 
 from server.agent_config import load_settings, save_settings
 from server.media import MAP_LAYOUT_SCHEMA, MediaManager
-from server.runners import AgyRunner, CodexRunner, Runner, RunnerError, TemplateRunner, _object, role_runner
+from server.runners import AgyRunner, CodexRunner, DshRunner, Runner, RunnerError, TemplateRunner, _object, role_runner
 
 
 class SettingsTests(unittest.TestCase):
@@ -156,3 +156,56 @@ class CliTransportTests(unittest.IsolatedAsyncioTestCase):
         runner.config.update(timeout=0.1, args_template=["wait"])
         with self.assertRaisesRegex(RunnerError, "超时"):
             await asyncio.wait_for(runner.ask("timeout", schema), timeout=4)
+
+    async def test_dsh_runner_streams_headless_json_with_model_patch_and_dsh_home(self):
+        self.settings["model_roles"]["narration"] = {"agent": "dsh", "model": "deepseek-v4-pro"}
+        runner = role_runner(self.settings, "narration")
+        self.assertIsInstance(runner, DshRunner)
+        seen = {}
+
+        async def events(args, cwd, prompt, timeout, *, extra_env=None):
+            seen["args"] = args
+            seen["extra_env"] = extra_env
+            patch_path = Path(args[args.index("--patch") + 1])
+            seen["patch"] = yaml.safe_load(patch_path.read_text(encoding="utf-8"))
+            self.assertIn("--profile", args)
+            self.assertIn("headless", args)
+            self.assertIn("--json", args)
+            self.assertLess(args.index("--patch"), args.index("--json"))
+            self.assertEqual(args[-1], "-")
+            self.assertEqual(prompt, "narrate")
+            yield {"type": "session", "sessionId": "session-1"}
+            yield {"type": "text", "text": "@DM\n"}
+            yield {"type": "text", "text": "浓雾弥漫。"}
+            yield {"type": "status", "phase": "turn_end", "reason": {"kind": "completed"}}
+            yield {"type": "final", "text": "@DM\n浓雾弥漫。"}
+
+        with (patch("server.runners._executable", return_value="C:\\dsh\\bin.js"),
+              patch("server.runners._node_executable", return_value="C:\\node\\node.exe"),
+              patch("server.runners._dsh_home", return_value="C:\\dsh-home"),
+              patch("server.runners._events", events)):
+            chunks = [part async for part in runner.stream("narrate")]
+        self.assertEqual(chunks, ["@DM\n", "浓雾弥漫。"])
+        self.assertEqual(seen["args"][:2], ["C:\\node\\node.exe", "C:\\dsh\\bin.js"])
+        self.assertEqual(seen["extra_env"], {"DSH_HOME": "C:\\dsh-home"})
+        model_entry = next(item for item in seen["patch"] if item["id"] == "agent-default-model")
+        self.assertEqual(model_entry["config"], {"provider": "deepseek-official", "model": "deepseek-v4-pro"})
+        self.assertIn({"id": "tool-pwsh", "disabled": True}, seen["patch"])
+        self.assertIn({"id": "tool-fs", "disabled": True}, seen["patch"])
+
+    async def test_dsh_runner_surfaces_turn_end_error_message(self):
+        self.settings["model_roles"]["decision"] = {"agent": "dsh", "model": "deepseek-flash"}
+        runner = role_runner(self.settings, "decision")
+        self.assertIsInstance(runner, DshRunner)
+
+        async def events(args, cwd, prompt, timeout, *, extra_env=None):
+            yield {"type": "status", "phase": "turn_end", "reason": {
+                "kind": "error", "error": {"message": "no API key", "code": "MISSING_CREDENTIAL"},
+            }}
+            raise RunnerError("CLI 执行失败，请检查登录、模型与配置")
+
+        with (patch("server.runners._executable", return_value=sys.executable),
+              patch("server.runners._dsh_home", return_value=None),
+              patch("server.runners._events", events)):
+            with self.assertRaisesRegex(RunnerError, "DSH 执行失败：no API key"):
+                await runner.ask("hello", _object(summary={"type": "string"}))

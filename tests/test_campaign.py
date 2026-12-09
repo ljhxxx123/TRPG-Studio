@@ -58,7 +58,9 @@ class PublicCampaignTests(TestCase):
         self.assertEqual((len(mage["prepared_spells"]), len(mage["rituals"])), (5, 3))
         self.assertEqual(progression_info(self.state, mage)["preparation_limit"], 5)
         self.assertEqual((guard["ac"], guard["second_wind"], guard["action_surge"]), (18, 1, 1))
-        self.assertTrue(progression_info(self.state, guard)["can_level_up"])
+        info = progression_info(self.state, guard)
+        self.assertFalse(info["can_level_up"])
+        self.assertEqual(info["pending_level_ups"], 0)
 
     def test_campaign_and_saved_state_are_independent(self):
         self.state["party"][0]["hp"] = 1

@@ -10,7 +10,7 @@ import AppControls from "./AppControls";
 import ImportCenter from "./ImportCenter";
 import ModelSettings from "./ModelSettings";
 import {
-  abilityNames, LevelUpForm, PreparationForm, ProgressionButton, spellSlots, XpTrack,
+  abilityNames, canLevelUp, LevelUpForm, PreparationForm, ProgressionButton, spellSlots, XpTrack,
   type Ability, type CharacterCommand, type CharacterRequest, type Progression, type ProgressionProjection, type ProgressionView, type SpellSlots,
 } from "./Progression";
 import "./style.css";
@@ -55,7 +55,7 @@ type Scene = {
 };
 type Assets = {background: string | null; avatars: Record<string, string>; avatar_originals?: Record<string, string>; status?: string};
 type Action = {text: string; mode: string; request_id: string};
-type Pending = Action & {phase: string; error?: string; rolls?: Roll[]; bubbles?: Bubble[]; regenerate?: boolean};
+type Pending = Action & {id: number; phase: string; error?: string; rolls?: Roll[]; bubbles?: Bubble[]; regenerate?: boolean};
 type Payload = {
   campaign: {id: string; name: string; ruleset_id: string};
   state: {party: Actor[]; scene: Scene; npcs: Actor[]; inventory: string[];
@@ -326,7 +326,9 @@ function SpellSheet({person, progression, onPrepare}: {person: Actor; progressio
   </>;
 }
 
-function DossierHeader({person, assets, progression, onLevelUp}: {person: Actor; assets: Assets; progression?: ProgressionProjection; onLevelUp: () => void}) {
+function DossierHeader({person, assets, progression, unavailable, onLevelUp}: {
+  person: Actor; assets: Assets; progression?: ProgressionProjection; unavailable?: string; onLevelUp: () => void;
+}) {
   const url = portraitUrl(person.id, assets, true);
   const attitude = person.attitude ?? "";
   const tone = /已俘|被俘/.test(attitude) ? "captive" : /敌对|仇恨/.test(attitude) ? "hostile"
@@ -334,6 +336,14 @@ function DossierHeader({person, assets, progression, onLevelUp}: {person: Actor;
   const coins = [person.gold != null && `${person.gold} gp`, person.silver != null && `${person.silver} sp`].filter(Boolean);
   const dice = person.hit_dice != null || person.max_hit_dice != null ? `${person.hit_dice ?? "—"} / ${person.max_hit_dice ?? "—"}` : "";
   const subtitle = [person.role, person.level != null && !person.role?.includes(`${person.level} 级`) && `${person.level} 级`, person.subclass].filter(Boolean).join(" · ");
+  const ready = canLevelUp(progression);
+  const milestone = progression?.xp_mode === "milestone";
+  const pending = progression?.pending_level_ups;
+  const reason = ready ? unavailable : (!progression?.xp_only && progression?.reason)
+    || (progression?.next_level == null ? "角色已达到最高等级。" : "尚未达到升级条件。");
+  const milestoneDetails = ready && milestone && [
+    pending != null && pending > 0 && `待升级 ${pending} 次`, progression.milestone_reason,
+  ].filter(Boolean).join(" · ");
   return <header className="dossier-header">
     <div className="dossier-identity">{url ? <a className="avatar" href={url} target="_blank" rel="noreferrer" aria-label={`查看${person.name}头像原图`}>
       <img src={url} alt={person.name}/></a> : <Avatar id={person.id} name={person.name} assets={assets}/>}
@@ -341,8 +351,13 @@ function DossierHeader({person, assets, progression, onLevelUp}: {person: Actor;
         <div className="dossier-badges">{attitude && <span className={tone}>{attitude}</span>}
           {person.location && <span><MapPin size={12}/>{person.location}</span>}{person.status && <span>{person.status}</span>}</div>
       </div></div>
-    {progression && !progression.xp_only && progression.next_level != null && <div className="dossier-progression-entry"><ProgressionButton kind="level" open={onLevelUp}/>
-      {!progression.can_level_up && progression.reason && <small className="xp-mode">{progression.reason}</small>}</div>}
+    {progression && !progression.xp_only && <div className="dossier-progression-entry">
+      <ProgressionButton kind="level" open={onLevelUp} disabled={!ready || !!unavailable} describedBy="dossier-level-status"/>
+      <div id="dossier-level-status" aria-live="polite">
+        {milestoneDetails && <small className="xp-mode xp-ready">{milestoneDetails}</small>}
+        {reason && <small className="xp-mode">{reason}</small>}
+      </div>
+    </div>}
     <dl className="vitals">
       {(person.hp != null || person.max_hp != null || !!person.temp_hp) && <div><dt>生命值 HP</dt><dd>{person.hp ?? "—"} / {person.max_hp ?? "—"}
         {!!person.temp_hp && person.temp_hp > 0 && <small> +{person.temp_hp} 临时</small>}</dd>
@@ -350,8 +365,7 @@ function DossierHeader({person, assets, progression, onLevelUp}: {person: Actor;
       {person.ac != null && <div><dt>护甲 AC</dt><dd>{person.ac}</dd></div>}
       {person.speed != null && <div><dt>速度</dt><dd>{person.speed} 尺</dd></div>}
       {(dice || person.hit_die_type) && <div><dt>生命骰 {person.hit_die_type}</dt><dd>{dice || person.hit_die_type}</dd></div>}
-      {progression && <div><dt>经验值</dt><dd><XpTrack info={progression}/>
-        {progression.xp_mode === "milestone" && <small className="xp-mode">当前模组使用里程碑升级</small>}</dd></div>}
+      {progression && <div><dt>{milestone ? "成长" : "经验值"}</dt><dd><XpTrack info={progression} showMilestoneReason={false}/></dd></div>}
       {coins.length > 0 && <div><dt>随身钱币</dt><dd>{coins.join(" · ")}</dd></div>}
     </dl></header>;
 }
@@ -403,7 +417,7 @@ function CharacterDossier({person, assets, inventory, initialTab, mediaUnavailab
     return subview === "level" ? <LevelUpForm {...props} resourceValues={person}/> : <PreparationForm {...props}/>;
   }
   return <>
-    <DossierHeader person={person} assets={assets} progression={progression} onLevelUp={() => open("level")}/>
+    <DossierHeader person={person} assets={assets} progression={progression} unavailable={unavailable} onLevelUp={() => open("level")}/>
     <div className="dossier-tabs" role="tablist" aria-label="角色档案">
       {choices.map((id, i) => <button key={id} id={`tab-${id}`} role="tab" tabIndex={active === id ? 0 : -1}
         aria-selected={id === active} aria-controls="dossier-content" onClick={() => select(id)}
@@ -715,8 +729,10 @@ function App() {
   const encounterActors = [...(scene.prisoners ?? []), ...(scene.enemies ?? []).filter(
     enemy => !scene.prisoners?.some(prisoner => prisoner.id === enemy.id))];
   const leader = party[0];
+  const playerProgression = leader && data.progression?.[leader.id];
   const openingTurn = turns.find(turn => turn.id === 0);
   const opening = openingTurn ? "" : scene.description;
+  const replacingTurnId = pending?.regenerate ? pending.id : undefined;
   const presets = Array.isArray(data.presets) ? data.presets : Object.keys(data.presets ?? {});
   const phaseLabel = Object.hasOwn({adjudicating: 1, narrating: 1, saving: 1}, phase)
     ? ({adjudicating: "规则裁决中", narrating: pending?.mode === "ooc" ? "场外回答中" : "叙事中", saving: "同步存档中"} as Record<string, string>)[phase]
@@ -786,7 +802,8 @@ function App() {
               <div><h2>{leader.name}</h2><small>{leader.role}</small></div></div>
             <div className="health"><span><Heart size={14}/>生命值</span><b>{leader.hp}<small> / {leader.max_hp}</small></b></div>
             <div className="health-track"><i style={{width: `${(leader.hp ?? 0) / Math.max(1, leader.max_hp ?? 1) * 100}%`}}/></div>
-            {data.progression?.[leader.id]?.xp != null && <div className="pc-xp"><XpTrack info={data.progression[leader.id]}/></div>}
+            {playerProgression && (playerProgression.xp != null || !playerProgression.xp_only) &&
+              <div className="pc-xp"><XpTrack info={playerProgression}/></div>}
             <div className="stats"><span><Shield size={13}/>护甲等级 <b>{leader.ac}</b></span><span><Landmark size={13}/><b>{leader.gold} gp · {leader.silver} sp</b></span></div>
             <Resource label="1 环法术位" current={leader.spell_slots_lv1} max={leader.max_spell_slots_lv1}/>
             <Resource label="诗人激励" current={leader.inspiration} max={leader.max_inspiration}/>
@@ -796,7 +813,8 @@ function App() {
             <h2><Users size={15}/>同行者</h2>
             {!companions.length && <small>暂无同行者</small>}
             {companions.map(person => <details key={person.id}>
-              <summary><Avatar id={person.id} name={person.name} assets={assets} onClick={() => openActor(person)}/><span>{person.name}</span>
+              <summary><Avatar id={person.id} name={person.name} assets={assets} onClick={() => openActor(person)}/><span>{person.name}
+                {canLevelUp(data.progression?.[person.id]) && <small className="companion-level-ready xp-ready">可升级</small>}</span>
                 <small>{person.hp != null ? `${person.hp}/${person.max_hp}` : person.status}</small><ChevronDown size={13}/></summary>
               <div className="companion-detail"><p>{person.role} {person.ac ? `· AC ${person.ac}` : ""}</p>
                 {person.status && <p>{person.status}</p>}
@@ -843,7 +861,9 @@ function App() {
           <section className="scene-banner">
             <p className="eyebrow"><Waves size={16}/> {data.campaign.name} {scene.location.includes(" · ") && <><i/>{scene.location.split(" · ")[0]}</>}</p>
             <h1>{scene.location.split(" · ").at(-1)}</h1>
-            <div className="scene-meta"><span><Moon size={14}/>{scene.time}</span><span><CloudFog size={15}/>{scene.weather}</span></div>
+            <div className="scene-meta"><span><Moon size={14}/>{scene.time}</span>
+              {typeof scene.weather === "string" && scene.weather.trim() && <span><CloudFog size={15}/>{scene.weather}</span>}
+            </div>
             <div className="scene-divider"><i/><Compass size={15}/><i/></div>
           </section>
           <section className="journal" ref={scroll} aria-label="剧情记录">
@@ -858,10 +878,10 @@ function App() {
                 {person.status && <span>{person.status}</span>}</button>)}</div>
               {scene.evidence?.length ? <ul>{scene.evidence.map(item => <li key={item}>{item}</li>)}</ul> : null}
             </details>}
-            {turns.filter(turn => turn.id > 0).map(turnView)}
+            {turns.filter(turn => turn.id > 0 && turn.id !== replacingTurnId).map(turnView)}
             {turns.length > 1 && <div className="turn-actions"><button disabled={busy} onClick={() => openRewind(0)}>回到战役开场</button></div>}
             {queued && <div className="queued-action" role="status">下一行动已排队 · {queued.text}</div>}
-            {(!pending?.regenerate && (pending?.text || outgoing?.text)) && bubbleView({speaker_id: leader?.id ?? "player", name: (leader?.name ?? "玩家") + ((pending?.mode ?? outgoing?.mode) === "ooc" ? " · 场外" : ""), text: pending?.text ?? outgoing?.text ?? ""}, "outgoing")}
+            {(pending?.text || outgoing?.text) && bubbleView({speaker_id: leader?.id ?? "player", name: (leader?.name ?? "玩家") + ((pending?.mode ?? outgoing?.mode) === "ooc" ? " · 场外" : ""), text: pending?.text ?? outgoing?.text ?? ""}, "outgoing")}
             <Rolls rolls={rolls}/>
             {stream.map((bubble, index) => bubbleView(bubble, bubble.bubble_id ?? index))}
           </section>
