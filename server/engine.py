@@ -1,31 +1,34 @@
 """Single-campaign rules, narration and commit pipeline."""
 import asyncio
 import logging
-from contextlib import aclosing
+import json
+from contextlib import aclosing, nullcontext
 from copy import deepcopy
 
+from .agent_config import role_config
 from .dice import roll
 from .game_clock import CLOCK, MAX_ELAPSED_SECONDS, MAX_TIME_REASON, advance_time
 from .maps import build_map_view, merge_map_positions
 from .mechanics import MechanicsOutputError, SPEAKER_ID, apply_mechanics, field_path, repair_candidate
-from .narration_context import ruling_boundaries
 from .progression import level_up_character, progression_info, update_prepared_spells
-from .runners import narration_roll
+from .runners import _is_combat_turn, narration_roll_plan, narration_rolls
 from .script import ScriptParser, strip_dm_prefix
-from .store import DIRECTOR_MODES
+from .store import CANON_MODES, DIRECTOR_MODES
 
 LOG = logging.getLogger(__name__)
 TURN_FIELDS = ("id", "request_id", "mode", "text", "rolls", "bubbles")
 PHASES = {
-    "adjudicating": "决策模型正在判定规则与掷骰…",
-    "narrating": "Antigravity 正在叙事…",
-    "saving": "决策模型正在同步存档…",
+    "prep": "情报填表模型正在筛选本轮上下文…",
+    "narrating": "主持与叙事模型正在演出…",
+    "ooc": "状态归档模型正在回答场外问题…",
+    "saving": "状态归档模型正在同步存档…",
+    "repair": "状态归档模型正在修正无效的状态补丁{label}，沿用已保存的骰点…",
     "idle": "等待行动",
 }
 MAX_AUTOMATIC_CORRECTIONS = 2
 MAX_DIAGNOSTIC_HISTORY = 8
-MAX_NARRATION_ROLL_ROUNDS = 2
-MAX_NARRATION_ROLLS = 4
+MAX_NARRATION_ROLL_ROUNDS = 3
+MAX_NARRATION_ROLLS = 24
 
 
 def public_bubbles(bubbles):
@@ -213,6 +216,59 @@ def merge_npc_profiles(state, updates, bubbles):
             npcs.append({"id": npc_id, "name": name, **fields})
 
 
+def default_directives(state):
+    return {"summary": "", "elapsed_seconds": 6 if state["scene"].get("in_combat") else 0,
+            "time_reason": "完成本轮行动。", "state_directives": [], "visual_key": None, "memory_note": ""}
+
+
+def parse_directives(raw, state):
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("指令不是 JSON 对象")
+    result = default_directives(state)
+    result.update({k: data[k] for k in result if k in data})
+    if (not all(isinstance(result[k], str) for k in ("summary", "time_reason", "memory_note"))
+            or not result["time_reason"].strip() or len(result["time_reason"]) > MAX_TIME_REASON
+            or type(result["elapsed_seconds"]) is not int or not 0 <= result["elapsed_seconds"] <= MAX_ELAPSED_SECONDS
+            or not isinstance(result["state_directives"], list)
+            or not all(isinstance(v, str) for v in result["state_directives"])
+            or not isinstance(result["visual_key"], (str, type(None)))):
+        raise ValueError("指令字段无效")
+    json.dumps(result, ensure_ascii=False).encode("utf-8")
+    return result
+
+
+def retain_character_edits(latest, state):
+    # UI upgrades and prepared spells are written to post_state after commit.
+    baseline = apply_mechanics(latest["pre_state"], latest["resolution"], replay_saved=True)
+    originals = {a["id"]: a for a in baseline["party"]}
+    current = {a["id"]: a for a in state["party"]}
+    for member in latest["post_state"]["party"]:
+        actor = current.get(member["id"])
+        before = originals.get(member["id"])
+        if actor is None or before is None:
+            continue
+        new_reason = actor.get("milestone_reason")
+        for key in before.keys() | member.keys():
+            if key in {"accompanying", "location", "status"} or member.get(key) == before.get(key):
+                continue
+            if key not in member:
+                actor.pop(key, None)
+            elif (key in {"hp", "temp_hp", "max_hp", "pending_level_ups"} or "max_" + key in member
+                  or key.startswith("max_")) and type(member[key]) is int:
+                actor[key] = max(0, actor.get(key, 0) + member[key] - before.get(key, 0))
+            else:
+                actor[key] = deepcopy(member[key])
+        if "hp" in actor and "max_hp" in actor:
+            actor["hp"] = min(actor["hp"], actor["max_hp"])
+        if "pending_level_ups" in actor and type(actor.get("level")) is int:
+            actor["pending_level_ups"] = min(actor["pending_level_ups"], max(0, 20 - actor["level"]))
+            if not actor["pending_level_ups"]:
+                actor.pop("milestone_reason", None)
+            elif new_reason:
+                actor.setdefault("milestone_reason", new_reason)
+
+
 class Engine:
     def __init__(self, store, private, runner, media_factory, mode):
         self.store = store
@@ -263,6 +319,7 @@ class Engine:
             "progression": progression,
             "pending": visible, "queued": self.store.queued(), "presets": list(self.private["presets"]),
             "preset": self.store.setting("preset"), "mode": self.mode,
+            "canon_modes": list(CANON_MODES), "canon_mode": self.store.setting("canon_mode"),
             "director_modes": list(DIRECTOR_MODES), "director_mode": self.store.setting("director_mode"),
             "assets": assets, "auto_images": self.store.setting("auto_images"),
             "map": build_map_view(presentation, self.media),
@@ -290,7 +347,7 @@ class Engine:
         return queue
 
     def presentation_state(self, state, pending):
-        if pending and pending["mode"] == "ic" and pending["phase"] in {"narrating", "saving"}:
+        if pending and "resolution" in pending and pending["mode"] == "ic" and pending["phase"] in {"narrating", "saving"}:
             return apply_mechanics(pending["pre_state"], pending["resolution"], replay_saved=True)
         return state
 
@@ -381,6 +438,12 @@ class Engine:
                 if not isinstance(preset, str) or preset not in self.private["presets"]:
                     raise ValueError("未知文风预设。")
                 self.store.set_setting("preset", preset)
+                self.refresh()
+            elif kind == "switch_canon_mode":
+                mode = message.get("canon_mode")
+                if mode not in CANON_MODES:
+                    raise ValueError("未知考据模式。")
+                self.store.set_setting("canon_mode", mode)
                 self.refresh()
             elif kind == "switch_director_mode":
                 director_mode = message.get("director_mode")
@@ -476,9 +539,9 @@ class Engine:
 
     def begin_action(self, action, *, from_queue=False):
         job = {
-            "director_mode": self.store.setting("director_mode"),
+            "director_mode": self.store.setting("director_mode"), "canon_mode": self.store.setting("canon_mode"),
             **action, "regenerate": False, "pre_state": self.store.state(),
-            "preset": self.store.setting("preset"), "phase": "adjudicating", "error": None,
+            "preset": self.store.setting("preset"), "phase": "prep", "error": None,
         }
         self.store.begin(job, from_queue=from_queue)
         self.start(job)
@@ -497,14 +560,12 @@ class Engine:
             raise ValueError("只能重生成当前最新的剧情回合。")
         job = {
             key: latest[key]
-            for key in ("id", "request_id", "mode", "text", "pre_state", "resolution")
+            for key in ("id", "request_id", "mode", "text", "pre_state")
         }
-        job["rolls"] = [result for result in latest["rolls"] if result.get("source") != "narration"]
-        job.update(regenerate=True, preset=self.store.setting("preset"), phase="narrating", error=None,
-                   director_mode=self.store.setting("director_mode"),
-                   worldbook_requested=latest.get("worldbook_requested", []),
-                   narration_queries=latest.get("narration_queries", []),
-                   mechanics_diagnostics=latest.get("mechanics_diagnostics", []))
+        if "prep_context" in latest:
+            job["prep_context"] = latest["prep_context"]
+        job.update(regenerate=True, preset=self.store.setting("preset"), phase="prep", error=None,
+                   director_mode=self.store.setting("director_mode"), canon_mode=self.store.setting("canon_mode"))
         self.store.begin(job)
         self.start(job)
 
@@ -516,10 +577,10 @@ class Engine:
         request = message.get("request_id")
         if request is not None and request != job["request_id"]:
             raise ValueError("要重试的行动已变化。")
-        phase = "adjudicating"
+        phase = "prep"
         if "completed_bubbles" in job:
             phase = "saving"
-        elif "resolution" in job:
+        elif "resolution" in job or "prep_context" in job:
             phase = "narrating"
         job.update(phase=phase, error=None)
         if job.get("mechanics_failures", 0) > MAX_AUTOMATIC_CORRECTIONS:
@@ -538,32 +599,29 @@ class Engine:
         self.emit("phase_status", phase=phase, message=message or self.phase_messages[phase], turn_id=job["id"])
 
     def show_model_names(self, settings):
-        names = {agent["id"]: agent["name"] for agent in settings["agents"]}
-        bindings = settings["model_roles"]
-        decision = names[bindings["decision"]["agent"]]
-        narrator = names[bindings["narration"]["agent"]]
-        self.phase_messages.update(adjudicating=f"{decision} 正在判定规则与掷骰…",
-                                   narrating=f"{narrator} 正在叙事…", saving=f"{decision} 正在同步存档…")
+        def model_name(role):
+            config = role_config(settings, role)
+            return f"{config['name']} · {config['model']}" if config["model"] else config["name"]
 
-    async def resolve_mechanics(self, job, context, action):
-        """Only validation failures launch automatic correction of an existing roll."""
+        state = model_name("state")
+        self.phase_messages.update(prep=f"{model_name('prep')} 正在筛选本轮上下文…",
+                                   narrating=f"{model_name('narration')} 正在主持与叙事…",
+                                   saving=f"{state} 正在同步存档…", ooc=f"{state} 正在回答场外问题…",
+                                   repair=f"{state} 正在修正无效的状态补丁{{label}}，沿用已保存的骰点…")
+
+    async def resolve_directives(self, job, context, action):
+        directives = job.get("directives") or default_directives(job["pre_state"])
         while True:
-            last_failure = job.get("mechanics_feedback")
             attempt = job.get("mechanics_attempt", 0) + 1
-            resolve_context = deepcopy(context)
-            if last_failure:
-                resolve_context["mechanics_repair"] = {
-                    **deepcopy(last_failure),
-                    "attempt": attempt,
-                }
-                count = min(job.get("mechanics_failures", 0), MAX_AUTOMATIC_CORRECTIONS)
-                label = f"（{count}/{MAX_AUTOMATIC_CORRECTIONS}）" if count else ""
-                self.emit("phase_status", phase="adjudicating", turn_id=job["id"],
-                          message=f"决策模型正在修正无效的裁决字段{label}，沿用已保存的骰点…")
+            repair = job.get("mechanics_feedback")
+            if repair:
+                repair = {**repair, "attempt": attempt}
+                label = f"（{min(job.get('mechanics_failures', 0), MAX_AUTOMATIC_CORRECTIONS)}/{MAX_AUTOMATIC_CORRECTIONS}）"
+                self.phase(job, "saving", message=self.phase_messages["repair"].format(label=label))
             try:
-                resolution = await self.runner.resolve(
-                    deepcopy(job["pre_state"]), resolve_context, dict(action), deepcopy(job["rolls"])
-                )
+                resolution = await self.runner.compile_directives(
+                    deepcopy(job["pre_state"]), {**context, "mechanics_repair": deepcopy(repair)},
+                    dict(action), deepcopy(job["rolls"]), deepcopy(directives), deepcopy(job["completed_bubbles"]))
                 apply_mechanics(job["pre_state"], resolution, fresh=True)
             except MechanicsOutputError as exc:
                 self.record_mechanics_failure(job, attempt, exc)
@@ -571,7 +629,9 @@ class Engine:
                     raise
             else:
                 job.pop("mechanics_feedback", None)
-                return resolution
+                job["resolution"] = resolution
+                self.store.checkpoint(job)
+                return
 
     def record_mechanics_failure(self, job, attempt, error):
         entry = {"attempt": attempt, "diagnostics": error.diagnostics}
@@ -583,6 +643,7 @@ class Engine:
             mechanics_diagnostics=history,
             mechanics_feedback={
                 "diagnostics": error.diagnostics,
+                **({"locked_ruling": job["locked_ruling"]} if "locked_ruling" in job else {}),
                 "previous_candidate": candidate,
                 "previous_presentation": {
                     key: candidate[key] for key in ("summary", "mechanical_outcome", "revealed_facts", "hard_constraints")
@@ -603,65 +664,40 @@ class Engine:
         is_ic = job["mode"] == "ic"
         context = {
             "private": self.private, "preset": job["preset"],
+            "canon_mode": job.get("canon_mode", "strict"),
             "director_mode": job.get("director_mode", "smooth"),
             "history": [public_turn(record) for record in self.store.records(before=job["id"])],
             "memory": self.store.memory(before=job["id"]),
             "worldbook_requested": job.get("worldbook_requested", []),
             "narration_queries": job.get("narration_queries", []),
+            "entering_combat": job.get("entering_combat", False),
         }
         try:
-            if "resolution" not in job:
-                self.phase(job, "adjudicating")
-                if "rolls" not in job:
-                    plan = await self.runner.plan(job["pre_state"], context, action) if is_ic else []
-                    job["rolls"] = [roll(item["formula"], item["label"]) for item in plan]
-                    job["worldbook_requested"] = context.get("worldbook_requested", [])
-                    job["narration_queries"] = context.get("narration_queries", [])
+            state = job["pre_state"]
+            job.setdefault("rolls", [])
+            if "completed_bubbles" not in job:
+                if is_ic:
+                    if "prep_context" not in job:
+                        self.phase(job, "prep")
+                        job["prep_context"] = await self.runner.prepare(state, context, action)
+                        self.store.checkpoint(job)
+                    context["prep_context"] = job["prep_context"]
+                self.phase(job, "narrating", message=None if is_ic else self.phase_messages["ooc"])
+                if not is_ic and "resolution" not in job:
+                    job["resolution"] = await self.runner.resolve(state, context, action, [])
                     self.store.checkpoint(job)
-                if job["rolls"]:
-                    self.emit("dice_results", turn_id=job["id"], rolls=job["rolls"])
-                if is_ic:
-                    resolution = await self.resolve_mechanics(job, context, action)
-                else:
-                    resolution = await self.runner.resolve(job["pre_state"], context, action, job["rolls"])
-                job["resolution"] = resolution
-                self.store.checkpoint(job)
-            elif job["rolls"]:
-                self.emit("dice_results", turn_id=job["id"], rolls=job["rolls"])
-
-            ruled = job["pre_state"]
-            if is_ic:
-                ruled = apply_mechanics(ruled, job["resolution"], replay_saved=True)
-            if "completed_bubbles" in job:
-                bubbles = job["completed_bubbles"]
-            else:
-                self.phase(job, "narrating", message=None if is_ic else "决策模型正在回答场外问题…")
-                if is_ic and self.store.setting("auto_images"):
-                    self.schedule_media(ruled)
-                if is_ic:
-                    self.emit("state_patch", map=build_map_view(ruled, self.media))
-                    self.schedule_media(ruled, align_only=True)
-                    background = self.media.view(ruled).get("background")
-                    if background:
-                        self.emit("background_ready", url=background)
-                bubbles = await self.narrate(job, ruled, context, action)
+                bubbles = await self.narrate(job, state, context, action)
                 if not bubbles:
                     raise ValueError("本轮没有可保存的叙事内容。")
                 job["completed_bubbles"] = bubbles
+            bubbles = job["completed_bubbles"]
             self.phase(job, "saving")
+            if is_ic and "resolution" not in job:
+                await self.resolve_directives(job, context, action)
+            ruled = apply_mechanics(state, job["resolution"], replay_saved=True) if is_ic else state
             post_state = deepcopy(ruled)
             if job["regenerate"]:
-                # Retain subsequent character upgrades while replaying this turn's assignments.
-                members = self.store.latest()["post_state"]["party"]
-                by_id = {actor["id"]: actor for actor in ruled["party"]}
-                for member in members:
-                    if member["id"] in by_id:
-                        for field in ("accompanying", "status", "location"):
-                            if field in by_id[member["id"]]:
-                                member[field] = by_id[member["id"]][field]
-                            else:
-                                member.pop(field, None)
-                post_state["party"] = members
+                retain_character_edits(self.store.latest(), post_state)
             timing = None
             memory_note = None
             if is_ic:
@@ -669,21 +705,28 @@ class Engine:
                 context["rolls"] = job["rolls"]
                 changes = await self.runner.reconcile(ruled, context, action, bubbles)
                 merge_soft_state(post_state, changes, bubbles)
+                resolution = job["resolution"]
+                if "elapsed_seconds" in resolution and "time_reason" in resolution:
+                    timing = {"elapsed_seconds": resolution["elapsed_seconds"], "reason": resolution["time_reason"],
+                              "end_time": ruled["scene"].get("time")}
                 elapsed, reason = changes.get("elapsed_seconds"), changes.get("time_reason")
-                if (not ruled["scene"].get("in_combat") and type(elapsed) is int
+                if (not _is_combat_turn(state, job["rolls"], context) and not ruled["scene"].get("in_combat")
+                        and type(elapsed) is int
                         and 0 <= elapsed <= MAX_ELAPSED_SECONDS and isinstance(reason, str)
                         and reason.strip() and len(reason) <= MAX_TIME_REASON):
                     end_time = advance_time(job["pre_state"]["scene"].get("time"), elapsed)
                     post_state["scene"]["time"] = end_time
                     timing = {"elapsed_seconds": elapsed, "reason": reason.strip(), "end_time": end_time}
-                note = changes.get("memory_note") or job["resolution"].get("summary", "")
+                note = (job.get("directives", {}).get("memory_note") or changes.get("memory_note")
+                        or resolution.get("summary", ""))
                 note = note.strip()
                 memory_note = note[:2500]
             record = {
                 **{key: job[key] for key in (
                     "id", "request_id", "mode", "text", "rolls", "pre_state", "resolution", "preset"
                 )},
-                "director_mode": context["director_mode"],
+                "director_mode": context["director_mode"], "canon_mode": context["canon_mode"],
+                **{k: job[k] for k in ("prep_context", "directives") if k in job},
                 "bubbles": bubbles, "post_state": post_state, "memory_note": memory_note,
                 "worldbook_requested": job.get("worldbook_requested", []),
                 "narration_queries": job.get("narration_queries", []),
@@ -731,8 +774,12 @@ class Engine:
                     self.deliver_bubble(job, state, event)
             return self.live_bubbles
 
-        while await self.narrate_segment(job, state, context, action):
-            pass
+        factory = getattr(self.runner, "narration_session", None)
+        session = factory() if factory else nullcontext(None)
+        async with session as send:
+            segment_context = {**context, "session_send": send, "warm_session": False}
+            while await self.narrate_segment(job, state, segment_context, action):
+                segment_context["warm_session"] = send is not None
         return self.live_bubbles
 
     async def narrate_segment(self, job, state, context, action):
@@ -744,48 +791,68 @@ class Engine:
         rounds = job.get("narration_roll_rounds", 0)
         remaining = 0
         if rounds < MAX_NARRATION_ROLL_ROUNDS:
-            remaining = MAX_NARRATION_ROLLS - sum(result.get("source") == "narration" for result in job["rolls"])
+            remaining = MAX_NARRATION_ROLLS - job.get("narration_request_count", sum(
+                result.get("source") == "narration" for result in job["rolls"]))
         segment_context = {**context, "narration_continuation": {
             "prior_narration": public_bubbles(self.live_bubbles),
             "new_rolls": job.get("narration_new_rolls", []),
             "remaining_rolls": remaining,
             "can_request_rolls": remaining > 0,
         }}
-        resolution = {**job["resolution"], **ruling_boundaries(job["resolution"]), "rolls": job["rolls"]}
-        new_rolls = []
+        resolution = {**job.get("resolution", job.get("locked_ruling", {})), "rolls": job["rolls"]}
+        requests = []
+        directives = None
+        stopped = False
 
         def consume(events):
+            nonlocal directives, stopped
             for event in events:
+                if stopped:
+                    return
                 if event["type"] == "roll_request":
-                    if len(new_rolls) >= remaining:
+                    if len(requests) >= remaining:
                         LOG.warning("Turn %s ignored narration dice request above the limit", job["id"])
                         continue
                     try:
-                        result = narration_roll(state, event["raw"])
+                        narration_roll_plan(state, event["raw"])
                     except ValueError as exc:
                         LOG.warning("Turn %s ignored invalid narration dice request: %s", job["id"], exc)
                         continue
-                    new_rolls.append(result)
-                    # Keep each accepted result durable while waiting for adjacent requests.
-                    job.update(
-                        rolls=[*job["rolls"], result], narration_roll_rounds=rounds + 1,
-                        narration_bubbles=deepcopy(self.live_bubbles), narration_new_rolls=new_rolls.copy(),
-                    )
-                    self.store.checkpoint(job)
-                    self.emit("dice_results", turn_id=job["id"], rolls=job["rolls"])
-                elif new_rolls:
-                    return False
+                    requests.append(event["raw"])
+                elif requests:
+                    stopped = True
+                elif event["type"] == "directives":
+                    try:
+                        directives = parse_directives(event["raw"], state)
+                    except (ValueError, RecursionError):
+                        LOG.warning("Turn %s ignored invalid @DIRECTIVES", job["id"])
+                    else:
+                        stopped = True
                 else:
                     self.deliver_bubble(job, state, event)
-            return True
 
         async with aclosing(self.runner.narrate(state, segment_context, action, resolution)) as stream:
             async for chunk in stream:
-                if not consume(parser.feed(chunk)):
-                    break
-            else:
+                if not stopped:
+                    consume(parser.feed(chunk))
+            if not stopped:
                 consume(parser.finish())
-        return bool(new_rolls)
+        if requests:
+            results = narration_rolls(state, requests)
+            job.update(rolls=[*job["rolls"], *results], narration_roll_rounds=rounds + 1,
+                       narration_request_count=MAX_NARRATION_ROLLS - remaining + len(requests),
+                       narration_bubbles=deepcopy(self.live_bubbles), narration_new_rolls=results)
+            self.store.checkpoint(job)
+            self.emit("dice_results", turn_id=job["id"], rolls=job["rolls"])
+        elif self.live_bubbles:
+            if directives is None and (locked := job.get("locked_ruling")):
+                directives = {**default_directives(state), **{key: locked[key] for key in default_directives(state)
+                                                               if key in locked}}
+            job["directives"] = directives or default_directives(state)
+            # Persist the final result before waiting for session shutdown.
+            job["completed_bubbles"] = deepcopy(self.live_bubbles)
+            self.store.checkpoint(job)
+        return bool(requests)
 
     def deliver_bubble(self, job, state, event):
         event = dict(event)

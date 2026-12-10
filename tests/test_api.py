@@ -86,6 +86,12 @@ class EndToEndTests(unittest.TestCase):
                     self.assertEqual(baseline["director_mode"], "smooth")
                     ws.send_json({"type": "switch_director_mode", "director_mode": "proactive"})
                     self.assertEqual(receive_until(ws, "init_state")["director_mode"], "proactive")
+                    self.assertEqual(baseline["canon_mode"], "strict")
+                    self.assertEqual(baseline["canon_modes"], ["strict", "sandbox"])
+                    ws.send_json({"type": "switch_canon_mode", "canon_mode": "invalid"})
+                    self.assertEqual(ws.receive_json()["message"], "未知考据模式。")
+                    ws.send_json({"type": "switch_canon_mode", "canon_mode": "sandbox"})
+                    self.assertEqual(receive_until(ws, "init_state")["canon_mode"], "sandbox")
                     ws.send_json({"type": "manual_roll", "formula": "1d1+2"})
                     self.assertEqual(receive_until(ws, "manual_roll_result")["rolls"][0]["total"], 3)
                     ws.send_json({"type": "player_action", "mode": "ic", "text": "我调查潮尺",
@@ -96,7 +102,7 @@ class EndToEndTests(unittest.TestCase):
                     self.assertEqual(turn["timing"]["end_time"], client.get("/api/state").json()["state"]["scene"]["time"])
                     ws.send_json({"type": "regenerate_narrative", "turn_id": turn["id"]})
                     regenerated = receive_until(ws, "turn_saved")["turn"]
-                    self.assertEqual(regenerated["rolls"], turn["rolls"])
+                    self.assertEqual([r["formula"] for r in regenerated["rolls"]], [r["formula"] for r in turn["rolls"]])
                     self.assertEqual(regenerated["id"], turn["id"])
                     self.assertEqual(regenerated["timing"], turn["timing"])
                 export = client.get("/api/export")
@@ -105,6 +111,7 @@ class EndToEndTests(unittest.TestCase):
             with patch("server.main.load_campaign", side_effect=AssertionError("Unexpected source reread")):
                 with TestClient(app, base_url="http://127.0.0.1") as client, client.websocket_connect(ROUTE) as ws:
                     state = receive_until(ws, "init_state")
+                    self.assertEqual(state["canon_mode"], "sandbox")
                     self.assertEqual(state["director_mode"], "proactive")
                     self.assertEqual(state["turns"][-1]["request_id"], "smoke-1")
                     self.assertEqual(state["turns"][-1]["timing"], turn["timing"])

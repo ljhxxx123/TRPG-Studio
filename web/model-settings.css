@@ -66,7 +66,7 @@
 }
 .model-settings .model-settings-primary:hover:not(:disabled) { background: #edc990; color: #221a20; }
 .model-settings-roles, .model-settings-fields { display: grid; gap: 12px; }
-.model-settings-roles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.model-settings-roles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .model-settings-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .model-settings-role {
   display: grid;
@@ -77,7 +77,26 @@
   background: #211c25;
 }
 .model-settings-role-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px; }
-.model-settings-role-title small { font-size: 11px; }
+.model-settings-role-title small, .model-settings-agent-summary small {
+  margin-inline-start: auto;
+  border-radius: 4px;
+  background: #302933;
+  padding: 2px 5px;
+  font-size: 11px;
+}
+.model-settings-loading { color: var(--gold-bright); }
+.model-settings-model-field { display: grid; align-content: end; min-width: 0; gap: 4px; }
+.model-settings-field-title, .model-settings-discover {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
+}
+.model-settings-field-title label { margin-inline-end: auto; }
+.model-settings-field-title button {
+  padding: 2px 4px; min-height: 22px; gap: 3px;
+  color: var(--gold-bright); font-size: 11px;
+}
+.model-settings-field-title button:disabled, .model-settings-discover button:disabled { opacity: .65; }
+.model-settings-role { grid-template-columns: minmax(0, 1fr); align-content: start; }
+.model-settings-role p { overflow-wrap: anywhere; }
 .model-settings label { display: grid; gap: 4px; font-size: 12px; color: #cbbcb4; }
 .model-settings input, .model-settings select, .model-settings textarea {
   max-width: 100%;
@@ -112,7 +131,7 @@
   text-align: left;
 }
 .model-settings-agent-summary strong { overflow: hidden; text-overflow: ellipsis; }
-.model-settings-agent-summary span:last-child { margin-left: auto; }
+.model-settings-agent-summary small { flex-shrink: 0; }
 .model-settings-agent-editor { display: grid; gap: 12px; padding: 14px 12px; }
 .model-settings-path { color: var(--teal); overflow-wrap: anywhere; }
 .model-settings-checks, .model-settings-checks label { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
@@ -123,4 +142,7 @@
   .model-settings-roles { grid-template-columns: minmax(0, 1fr); }
   .model-settings-role { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .model-settings-role-title { grid-column: 1 / -1; }
+}
+@media (max-width: 400px) {
+  .model-settings-role, .model-settings-fields { grid-template-columns: minmax(0, 1fr); }
 }

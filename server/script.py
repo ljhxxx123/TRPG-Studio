@@ -5,6 +5,9 @@ import re
 _HEADER = re.compile(r"@([a-zA-Z0-9_-]+)(?:\|([^\r\n]+))?")
 _ROLL = re.compile(r"@roll(?=[ \t]|\Z)", re.IGNORECASE | re.ASCII)
 _ROLL_LINE_LIMIT = 1024
+_DIRECTIVES = re.compile(r"@directives(?=[ \t]|\Z)", re.IGNORECASE | re.ASCII)
+_DIRECTIVES_LINE_LIMIT = 16384
+_CONTROLS = ((_ROLL, "roll_request", _ROLL_LINE_LIMIT), (_DIRECTIVES, "directives", _DIRECTIVES_LINE_LIMIT))
 _DM_PREFIX = re.compile(r"\A@DM(?:[ \t]*[:：]\s*|\s+|\Z)", re.IGNORECASE)
 _PLAYER_IDS = {"player", "pc"}
 _PLAYER_NAMES = {"玩家"}
@@ -29,7 +32,7 @@ class ScriptParser:
         self._index = start_index
         self._line_start = True
         self._candidate = ""
-        self._roll_overflow = False
+        self._overflow = None
         self._pending_newlines = ""
         self._leading = ""
         self._pending_cr = False
@@ -87,14 +90,15 @@ class ScriptParser:
             self._speaker = (speaker_id, "地下城主" if speaker_id == "dm" else speaker_name)
         return True
 
-    def _close_roll(self, events):
-        raw = "" if self._roll_overflow else self._candidate[5:].strip()
+    def _close_control(self, control, events):
+        pattern, kind, _ = control
+        raw = "" if self._overflow else pattern.sub("", self._candidate, count=1).strip()
         self._candidate = ""
-        self._roll_overflow = False
+        self._overflow = None
         self._pending_newlines = ""
         self._leading = ""
         self._end(events)
-        events.append({"type": "roll_request", "raw": raw})
+        events.append({"type": kind, "raw": raw})
 
     def feed(self, chunk: str) -> list[dict]:
         if self._finished:
@@ -108,17 +112,21 @@ class ScriptParser:
         lines = chunk.replace("\r\n", "\n").replace("\r", "\n").split("\n")
         for index, fragment in enumerate(lines):
             newline = index < len(lines) - 1
-            if self._roll_overflow or (
-                (self._candidate or self._line_start)
-                and _ROLL.match(self._candidate[:6] + fragment[:6])
-            ):
-                if len(self._candidate) + len(fragment) > _ROLL_LINE_LIMIT:
-                    self._roll_overflow = True
+            control = self._overflow
+            if control is None and (self._candidate or self._line_start):
+                prefix = (self._candidate[:12] + fragment[:12])[:12]
+                control = next((c for c in _CONTROLS if c[0].match(prefix)), None)
+            if control:
+                # Only a delimiter confirms that a partial header isn't a longer speaker ID.
+                if not self._overflow and control[1] == "directives" and (newline or len(prefix) > len("@directives")):
+                    self._end(events)
+                if len(self._candidate) + len(fragment) > control[2]:
+                    self._overflow = control
                     self._candidate = ""
-                elif not self._roll_overflow:
+                elif not self._overflow:
                     self._candidate += fragment
                 if newline:
-                    self._close_roll(events)
+                    self._close_control(control, events)
             elif self._candidate or (self._line_start and fragment.startswith("@")):
                 self._candidate += fragment
                 # An inline @DM prefix can appear inside a character's own speech block.
@@ -147,8 +155,9 @@ class ScriptParser:
         if self._finished:
             return []
         events = self.feed("\n") if self._pending_cr else []
-        if self._roll_overflow or _ROLL.match(self._candidate):
-            self._close_roll(events)
+        control = self._overflow or next((c for c in _CONTROLS if c[0].match(self._candidate)), None)
+        if control:
+            self._close_control(control, events)
         elif self._candidate:
             self._close_candidate(events)
         self._end(events)

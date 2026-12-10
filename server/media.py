@@ -83,7 +83,7 @@ class MediaManager:
         self.config = settings.get("images", {}) if settings else configuration("images")
         self.enabled = self.config.get("enabled", True) and not self.offline
         self.image_config = role_config(settings, "image") if settings else None
-        self.map_decision = role_runner(settings, "decision") if settings else CodexRunner()
+        self.map_decision = role_runner(settings, "map") if settings else CodexRunner()
         self.provider = self.image_config["protocol"] if self.image_config else "codex"
         self.image_cli = role_runner(settings, "image") if self.provider != "codex" else None
         self.failures.clear()

@@ -8,6 +8,7 @@ from .character_bonuses import CAMPAIGN_ID
 from .progression import add_progression_defaults
 
 
+CANON_MODES = ("strict", "sandbox")
 DIRECTOR_MODES = ("smooth", "proactive")
 
 
@@ -54,7 +55,7 @@ class Store:
             initial_state, private = campaign_loader()
             default_preset = private.get("default_preset") or next(iter(private["presets"]))
         values = {"initial_state": initial_state, "preset": default_preset, "auto_images": True,
-                  "director_mode": "smooth"}
+                  "director_mode": "smooth", "canon_mode": "strict"}
         if private is not None:
             values["private_context"] = private
         with self.db:
@@ -101,6 +102,8 @@ class Store:
 
     def setting(self, key, default=None):
         row = self.db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        if row is None and key == "canon_mode":
+            return "strict"
         if row is None and key == "director_mode":
             return "smooth"
         return json.loads(row[0]) if row is not None else default
@@ -157,7 +160,7 @@ class Store:
             self.db.execute("DELETE FROM pending")
 
     def records(self, *, before=None, include_timing=False):
-        fields = """json_remove(record, '$.pre_state', '$.post_state', '$.resolution', '$.preset', '$.director_mode', '$.timing',
+        fields = """json_remove(record, '$.pre_state', '$.post_state', '$.resolution', '$.preset', '$.director_mode', '$.canon_mode', '$.prep_context', '$.directives', '$.timing',
                                '$.worldbook_requested', '$.narration_queries', '$.memory_note', '$.mechanics_diagnostics')"""
         if include_timing:
             fields += """, CASE WHEN json_extract(record, '$.mode') = 'ic'

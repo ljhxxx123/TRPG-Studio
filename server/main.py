@@ -25,7 +25,7 @@ from .agent_config import load_settings, save_settings
 from .library import Library
 from .engine import Engine
 from .media import MediaManager
-from .runners import Runner
+from .runners import Runner, discover_cli_models
 from .store import Store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -313,11 +313,30 @@ async def join_party(payload: dict):
 
 @app.get("/api/settings/models")
 async def model_settings():
-    return public_settings(load_settings(app.state.runtime.config_path))
+    return public_settings(await asyncio.to_thread(load_settings, app.state.runtime.config_path))
 
 
 def public_settings(settings):
     return {key: settings[key] for key in ("model_roles", "agents", "probes")}
+
+
+@app.post("/api/settings/models/discover")
+async def discover_models(payload: dict):
+    protocol = payload.get("protocol")
+    executable = payload.get("executable")
+    if "agent_id" in payload and not isinstance(payload["agent_id"], str):
+        raise ValueError("Agent ID 必须是字符串。")
+    if "protocol" not in payload and "agent_id" in payload:
+        agent = next((a for a in app.state.runtime.settings["agents"]
+                      if a["id"] == payload["agent_id"]), None)
+        if agent is None:
+            raise ValueError("未找到指定的 CLI Agent。")
+        protocol = agent["protocol"]
+        executable = payload.get("executable", agent["executable"])
+    refresh = payload.get("refresh", False)
+    if type(refresh) is not bool:
+        raise ValueError("refresh 必须是布尔值。")
+    return await discover_cli_models(protocol, executable, refresh=refresh)
 
 
 @app.put("/api/settings/models")

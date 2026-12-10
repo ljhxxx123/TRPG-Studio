@@ -107,16 +107,24 @@ class CampaignSwitchTests(unittest.TestCase):
     def test_settings_endpoint_validates_and_updates_active_components(self):
         settings = self.client.get("/api/settings/models").json()
         self.assertEqual(set(settings), {"agents", "model_roles", "probes"})
-        settings["model_roles"]["decision"]["model"] = "local-test-model"
+        self.assertEqual(set(settings["model_roles"]), {"prep", "state", "narration", "map", "image"})
+        state_binding = settings["model_roles"]["state"].copy()
+        settings["model_roles"]["prep"]["model"] = "local-test-model"
+        settings["model_roles"]["map"]["model"] = "local-map-model"
         runner, media = app.state.engine.runner, app.state.engine.media
         with patch.object(runner, "update_settings", wraps=runner.update_settings) as update_runner, \
                 patch.object(media, "update_settings", wraps=media.update_settings) as update_media:
-            self.assertEqual(self.client.put("/api/settings/models", json=settings).status_code, 200)
+            response = self.client.put("/api/settings/models", json=settings)
+            self.assertEqual(response.status_code, 200, response.text)
+            updated_roles = response.json()["model_roles"]
+            self.assertEqual(updated_roles["state"], state_binding)
+            self.assertEqual(updated_roles["map"]["model"], "local-map-model")
             self.assertEqual(update_runner.call_count, 1)
             self.assertEqual(update_media.call_count, 1)
         stored = (self.root / "config.yaml").read_bytes()
         self.assertIn(b"local-test-model", stored)
-        settings["model_roles"]["decision"]["agent"] = "undefined"
+        self.assertIn(b"local-map-model", stored)
+        settings["model_roles"]["prep"]["agent"] = "undefined"
         self.assertEqual(self.client.put("/api/settings/models", json=settings).status_code, 422)
         self.assertEqual(self.client.put("/api/settings/models", json=settings,
                                         headers={"Origin": "https://elsewhere.test"}).status_code, 403)

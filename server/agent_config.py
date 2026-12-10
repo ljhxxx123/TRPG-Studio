@@ -11,7 +11,8 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ROLES = ("decision", "narration", "image")
+ROLES = ("prep", "narration", "state", "map", "image")
+LEGACY_ROLES = {"decision", "narration", "image"}
 PROTOCOLS = ("codex", "agy", "dsh", "generic_cli")
 PLACEHOLDERS = {"model", "schema_path", "output_path", "prompt_file", "image_path"}
 TOKEN = re.compile(r"\{([a-zA-Z_][a-zA-Z_0-9]*)\}")
@@ -19,19 +20,23 @@ IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]{0,47}")
 
 BUILTINS = [
     dict(id="codex", name="Codex CLI", protocol="codex", executable=None,
-         default_model="gpt-6.2-sol", models=["gpt-6.2-sol", "gpt-6.2-astra", "gpt-5.4"],
+         default_model="gpt-6.2-sol", models=["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"],
          timeout=120, roles=list(ROLES), args=[], args_template=[]),
     dict(id="agy", name="反重力 (Antigravity CLI)", protocol="agy", executable=None,
          default_model="gemini-4-carbon-medium",
-         models=["gemini-4-carbon-medium", "gemini-4-neon-medium"],
+         models=["gemini-4-carbon-high", "gemini-4-carbon-medium", "gemini-4-neon-medium"],
          timeout=300, roles=list(ROLES), args=[], args_template=[]),
     dict(id="dsh", name="DSH CLI", protocol="dsh", executable=None,
          default_model="deepseek-flash", models=["deepseek-flash", "deepseek-v4-pro"],
          timeout=180, roles=list(ROLES), args=[], args_template=[]),
 ]
-DEFAULT_BINDINGS = {"decision": {"agent": "codex", "model": "gpt-6.2-sol"},
-                    "narration": {"agent": "agy", "model": "gemini-4-carbon-medium"},
-                    "image": {"agent": "codex", "model": "gpt-6.2-sol"}}
+DEFAULT_BINDINGS = {
+    "prep": {"agent": "dsh", "model": "deepseek-flash"},
+    "narration": {"agent": "agy", "model": "gemini-4-carbon-medium"},
+    "state": {"agent": "codex", "model": "gpt-6.2-sol"},
+    "map": {"agent": "codex", "model": "gpt-6.1-terra"},
+    "image": {"agent": "codex", "model": "gpt-6.2-sol"},
+}
 
 
 def _read(path):
@@ -46,6 +51,7 @@ def _read(path):
 def _legacy(raw):
     agents = deepcopy(BUILTINS)
     bindings = deepcopy(DEFAULT_BINDINGS)
+    legacy_runners = "runners" in raw and "model_roles" not in raw and "agents" not in raw
     for agent in agents:
         key = agent["id"]
         config = raw.get("runners", {}).get(key, {})
@@ -62,6 +68,9 @@ def _legacy(raw):
         for field in ("args", "timeout", "args_template"):
             if field in config:
                 agent[field] = config[field]
+    if legacy_runners:
+        bindings["map"] = dict(bindings["state"])
+        bindings["prep"]["model"] = "deepseek-flash"
     return {"agents": agents, "model_roles": bindings}
 
 
@@ -72,8 +81,8 @@ def _string(value, label, *, required=False, length=4096):
     return value
 
 
-def _strings(value, label):
-    if not isinstance(value, list) or len(value) > 100:
+def _strings(value, label, *, limit=100):
+    if not isinstance(value, list) or (limit is not None and len(value) > limit):
         raise ValueError(f"{label} 必须是文本数组。")
     return [_string(item, label) for item in value]
 
@@ -81,9 +90,16 @@ def _strings(value, label):
 def validate_settings(payload):
     if not isinstance(payload, dict):
         raise ValueError("模型设置必须是对象。")
+    if "runners" in payload and not ({"model_roles", "agents"} & payload.keys()):
+        payload = _legacy(payload)
     agents, bindings = payload.get("agents"), payload.get("model_roles")
     if not isinstance(agents, list) or not agents:
         raise ValueError("需要配置 CLI Agent。")
+    bound_roles = set(bindings) if isinstance(bindings, dict) else set()
+    legacy_roles = bound_roles in (LEGACY_ROLES, LEGACY_ROLES | {"state"},
+                                   LEGACY_ROLES | {"state", "combat", "map"})
+    if not legacy_roles and bound_roles != set(ROLES):
+        raise ValueError("需要为情报填表、主持与叙事、状态归档、地图校准和图片生成设置 Agent。")
     clean = {}
     for agent in agents:
         if not isinstance(agent, dict):
@@ -103,6 +119,14 @@ def validate_settings(payload):
         if type(timeout) is not int or not 1 <= timeout <= 3600:
             raise ValueError(f"{id_} 的超时须为 1 至 3600 秒。")
         roles = _strings(agent.get("roles"), f"{id_} 的支持角色")
+        if legacy_roles:
+            text_capable = bool(set(roles) & {"decision", "state", "narration"})
+            combat_only = "combat" in roles and not text_capable
+            roles = [role for role in roles if role not in {"decision", "combat"}]
+            if combat_only and not roles:
+                roles.append("narration")
+            if text_capable:
+                roles.extend(role for role in ("prep", "state", "map") if role not in bound_roles and role not in roles)
         if not roles or any(role not in ROLES for role in roles):
             raise ValueError(f"{id_} 的支持角色无效。")
         template = _strings(agent.get("args_template", []), f"{id_} 的参数模板")
@@ -115,15 +139,36 @@ def validate_settings(payload):
         clean[id_] = dict(id=id_, name=_string(agent.get("name"), "显示名", required=True, length=120),
                           protocol=protocol, executable=executable, timeout=timeout,
                           default_model=_string(agent.get("default_model", ""), "默认模型", length=200),
-                          models=list(dict.fromkeys(_strings(agent.get("models", []), "模型候选"))),
+                          models=list(dict.fromkeys(_strings(agent.get("models", []), "模型候选", limit=None))),
                           roles=list(dict.fromkeys(roles)), args_template=template,
                           args=_strings(agent.get("args", []), f"{id_} 的额外参数"))
+    if legacy_roles:
+        bindings = dict(bindings)
+        codex = clean.get("codex")
+        if "state" not in bindings:
+            decision = bindings["decision"]
+            if codex and "state" in codex["roles"]:
+                bindings["state"] = {"agent": "codex", "model": codex["default_model"]}
+            elif isinstance(decision, dict) and "state" in clean.get(decision.get("agent"), {}).get("roles", []):
+                bindings["state"] = decision
+            else:
+                bindings["state"] = bindings["narration"]
+        bindings.setdefault("map", bindings["state"])
+        dsh = clean.get("dsh")
+        if dsh and "prep" in dsh["roles"]:
+            model = "deepseek-flash" if "deepseek-flash" in dsh["models"] else dsh["default_model"]
+            bindings["prep"] = {"agent": "dsh", "model": model}
+        elif codex and "prep" in codex["roles"]:
+            bindings["prep"] = {"agent": "codex", "model": codex["default_model"]}
+        else:
+            bindings["prep"] = bindings["state"]
     for builtin in BUILTINS:
         id_ = builtin["id"]
+        if legacy_roles and id_ not in clean:
+            # Keep the migrated settings editable, preserving the binding chosen above.
+            clean[id_] = deepcopy(builtin)
         if id_ not in clean or clean[id_]["protocol"] != builtin["protocol"]:
             raise ValueError(f"预设 {builtin['name']} 必须保留原 Agent ID 和协议。")
-    if not isinstance(bindings, dict) or set(bindings) != set(ROLES):
-        raise ValueError("需要为规则裁决、剧情叙事和图片生成设置 Agent。")
     model_roles = {}
     for role in ROLES:
         binding = bindings[role]
@@ -140,11 +185,13 @@ def validate_settings(payload):
 def _with_probes(settings, images):
     from .runners import RunnerError, _executable
 
-    _executable.cache_clear()
     probes = {}
     for agent in settings["agents"]:
         try:
             path = _executable(agent["protocol"], agent["executable"])
+            if not os.path.isfile(path):
+                _executable.cache_clear()
+                path = _executable(agent["protocol"], agent["executable"])
         except (RunnerError, OSError):
             path = None
         probes[agent["id"]] = {"available": path is not None, "path": path}
@@ -154,7 +201,10 @@ def _with_probes(settings, images):
 def load_settings(path=ROOT / "config.yaml"):
     raw = _read(Path(path))
     payload = _legacy(raw)
-    payload.update({key: raw[key] for key in ("agents", "model_roles") if key in raw})
+    if "agents" in raw:
+        payload.update(agents=raw["agents"], model_roles=raw.get("model_roles"))
+    elif "model_roles" in raw:
+        payload["model_roles"] = raw["model_roles"]
     return _with_probes(validate_settings(payload), raw.get("images", {}))
 
 

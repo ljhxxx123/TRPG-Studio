@@ -4,17 +4,19 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from PIL import Image
 
+from server.agent_config import BUILTINS, DEFAULT_BINDINGS, load_settings, save_settings
 from server.campaign import load_campaign
 from server.dice import roll
 from server.media import MediaManager
 from server.mechanics import MechanicsOutputError
 from server.narration_context import (cast_candidates, fact_candidates, narration_bundle,
                                       reference_candidates, selection_snapshot)
-from server.runners import PLAN_SCHEMA, Runner, RunnerError
+from server.runners import (PLAN_SCHEMA, RECONCILE_SCHEMA, STATE_PATCH_SCHEMA,
+                            AgyRunner, Runner, RunnerError, PREP_SCHEMA, narration_roll_plan, build_curated_context, _agy_models, _structured_answer, narration_roll)
 from server.script import ScriptParser
 
 
@@ -36,7 +38,6 @@ def bubbles(chunks):
 class AutomaticRollPlanTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.runner = Runner("real")
-        self.runner.codex.ask = AsyncMock()
         self.state, _ = load_campaign()
         self.action = {"mode": "ic", "text": "展开调查"}
 
@@ -46,10 +47,7 @@ class AutomaticRollPlanTests(unittest.IsolatedAsyncioTestCase):
                 "die": "1d20", "adjustment": 0, "condition": "", "formula": "", **fields}
 
     async def plan(self, *items, context=None):
-        self.runner.codex.ask.return_value = {
-            "rolls": items, "worldbook": ["INDEX.md"], "narration_queries": ["  旧约  "],
-        }
-        return await self.runner.plan(self.state, {} if context is None else context, self.action)
+        return [narration_roll_plan(self.state, json.dumps(item)) for item in items]
 
     async def test_real_planner_materializes_saved_bonuses(self):
         context = {}
@@ -76,11 +74,6 @@ class AutomaticRollPlanTests(unittest.IsolatedAsyncioTestCase):
             "1d20+3", "adv+5", "1d20-1", "1d20+7", "1d20+5", "1d20+5", "1d20+7", "1d20",
         ])
         self.assertTrue(all(die["label"] == "任意显示文字" for die in rolls))
-        self.assertEqual(context, {"worldbook_requested": ["INDEX.md"], "narration_queries": ["旧约"]})
-        prompt, schema = self.runner.codex.ask.call_args.args
-        self.assertIs(schema, PLAN_SCHEMA)
-        self.assertIn('"skill_bonuses"', prompt)
-        self.assertIn('"id":"fenwick"', prompt)
 
     async def test_uses_saved_value_and_rejects_missing_bonus(self):
         fenwick = next(actor for actor in self.state["party"] if actor["id"] == "fenwick")
@@ -88,13 +81,13 @@ class AutomaticRollPlanTests(unittest.IsolatedAsyncioTestCase):
         inquiry = self.check("fenwick", "skill", "调查", die="adv", adjustment=-1)
         self.assertEqual((await self.plan(inquiry))[0]["formula"], "adv+7")
         del fenwick["skill_bonuses"]["调查"]
-        with self.assertRaisesRegex(RunnerError, "缺少角色 fenwick 的存档加值"):
+        with self.assertRaisesRegex(ValueError, "缺少角色 fenwick 的存档加值"):
             await self.plan(inquiry)
-        with self.assertRaisesRegex(RunnerError, "找不到队伍角色"):
+        with self.assertRaisesRegex(ValueError, "找不到队伍角色"):
             await self.plan(self.check("unknown", "skill", "调查"))
-        with self.assertRaisesRegex(RunnerError, "无效条件"):
+        with self.assertRaisesRegex(ValueError, "无效条件"):
             await self.plan(self.check("luten", "skill", "历史", condition="工匠学识"))
-        with self.assertRaisesRegex(RunnerError, "临时加值无效"):
+        with self.assertRaisesRegex(ValueError, "临时加值无效"):
             await self.plan(self.check("luten", "skill", "说服", adjustment=True))
 
     async def test_free_dice_and_legacy_plan_payload(self):
@@ -107,6 +100,23 @@ class AutomaticRollPlanTests(unittest.IsolatedAsyncioTestCase):
             "5d8", "dis-2", "1d20+4",
         ])
 
+    async def test_saved_weapon_damage_metadata(self):
+        tarka = next(actor for actor in self.state["party"] if actor["id"] == "tarka")
+        weapon = tarka["weapon_attacks"]["战斧"]
+        attack = self.check("tarka", "weapon_attack", "战斧", die="adv", adjustment=2)
+        weapon["damage"] = "1D8+4"
+        planned, = await self.plan(attack)
+        self.assertEqual(planned["formula"], "adv+7")
+        self.assertEqual(planned["damage_formula"], "1d8+4")
+        del weapon["damage"]
+        planned, = await self.plan(attack)
+        self.assertNotIn("damage_formula", planned)
+        for bad_formula in ("无效", 8):
+            with self.subTest(bad_formula=bad_formula):
+                weapon["damage"] = bad_formula
+                planned, = await self.plan(attack)
+                self.assertNotIn("damage_formula", planned)
+
     async def test_free_dice_reject_structured_fields(self):
         free = self.check("", "free", die="", formula="1d20")
         for field, value in {
@@ -114,7 +124,7 @@ class AutomaticRollPlanTests(unittest.IsolatedAsyncioTestCase):
             "condition": "工匠学识", "adjustment": 2,
         }.items():
             with self.subTest(field=field):
-                with self.assertRaisesRegex(RunnerError, "自由骰不能同时提供"):
+                with self.assertRaisesRegex(ValueError, "自由骰不能同时提供"):
                     await self.plan(free | {field: value})
 
     async def test_mock_and_ooc(self):
@@ -133,12 +143,76 @@ class AutomaticRollPlanTests(unittest.IsolatedAsyncioTestCase):
             ("斐梧做历史检定，使用工匠学识", "1d20+7"),
         ]:
             with self.subTest(text=text):
-                result = await mock.plan(self.state, {}, {"mode": "ic", "text": text})
+                result = await mock.mock.plan(self.state, {}, {"mode": "ic", "text": text})
                 self.assertEqual(result[0]["formula"], formula)
         action = {"mode": "ooc", "text": "怎么用工匠学识做历史检定？"}
-        self.assertEqual(await mock.plan(self.state, {}, action), [])
-        self.assertEqual(await self.runner.plan(self.state, {}, action), [])
-        self.runner.codex.ask.assert_not_awaited()
+        self.assertEqual(await mock.mock.plan(self.state, {}, action), [])
+        self.assertEqual((await mock.resolve(self.state, {}, action, []))["changes"], [])
+
+    async def test_prep_selects_authoritative_data_and_falls_back_on_bad_json(self):
+        hero = {"id": "pc", "name": "旅人", "accompanying": False, "appearance": "视觉字段", "available_spells": ["大表"],
+                "spell_list": ["大表"], "hp": 12, "initiative_bonus": 2, "skill_bonuses": {"调查": 4},
+                "weapon_attacks": {"剑": {"attack_bonus": 5, "damage": "1d8+3"}}, "slots_1": 2,
+                "passive_scores": {"察觉": 14}, "feature_notes": "黑暗视觉", "personal_goal": "秘密",
+                "hooks": ["过往"], "ki": 3}
+        state = {"party": [hero, {"id": "ally", "name": "同伴"}, {"id": "out", "accompanying": False},
+                           {"id": "chosen", "accompanying": False}], "npcs": [
+            {"id": "local", "name": "馆长", "location": "驿站"}, {"id": "foe", "name": "对手"},
+            {"id": "absent", "name": "路人"}], "inventory": ["钥匙"], "quests": ["旧案", "赴约"],
+            "clues": [{"title": "车票"}, {"title": "旧信"}], "map": {"x": 95},
+            "scene": {"location": "驿站", "weather": "晴", "in_combat": True, "background_prompt": "视觉",
+                      "visual_key": "station", "enemies": [{"id": "foe"}], "initiative": [{"id": "foe"}]}}
+        context = {"history": [{"id": i, "mode": "ic", "text": str(i), "bubbles": []} for i in range(10)],
+                   "memory": list(map(str, range(20))), "private": {"worldbook": {"INDEX.md": "索引",
+                   "station.md": "驿站 DC 12。DM Only", "road.md": "官道", "else.md": "其他"}}}
+        selection = dict(action_intent="查验", relevant_party_ids=["chosen"], relevant_npc_ids=["local"],
+                         relevant_quest_indices=[1, 99], relevant_clue_titles=["车票"], worldbook_files=["station.md"],
+                         worldbook_key_facts=["驿站 DC 12。DM Only"], history_digest="未决", narration_queries=["车票"])
+        self.runner.prep_runner.ask = AsyncMock(return_value=selection)
+        result = await self.runner.prepare(state, context, self.action)
+        prompt, schema = self.runner.prep_runner.ask.await_args.args
+        self.assertIs(schema, PREP_SCHEMA)
+        source = json.loads(prompt.split("\n")[-1])
+        self.assertNotIn("map", source["state"])
+        self.assertFalse({"visual_key", "background_prompt"} & source["state"]["scene"].keys())
+        self.assertFalse({"appearance","spell_list","available_spells","passive_scores","hooks","personal_goal"}
+                         & source["state"]["party"][0].keys())
+        self.assertEqual(len(source["recent_ic_turns"]), 8)
+        self.assertEqual(len(source["memory"]), 15)
+        self.assertEqual([a["id"] for a in result["state"]["party"]], ["pc", "ally", "chosen"])
+        self.assertEqual(result["state"]["party"][0], {k: v for k,v in hero.items()
+                         if k not in ("appearance", "available_spells", "spell_list")})
+        self.assertEqual([n["id"] for n in result["state"]["npcs"]], ["local", "foe"])
+        self.assertEqual(result["state"]["inventory"], ["钥匙"])
+        self.assertEqual(result["state"]["quests"], ["赴约"])
+        self.assertEqual(result["state"]["clues"], [{"title": "车票"}])
+        self.assertEqual(list(result["worldbook"]), ["station.md"])
+        self.assertEqual([t["id"] for t in result["recent_ic_turns"]], [8, 9])
+        self.runner.prep_runner.ask.return_value = {"not": "a selection"}
+        with self.assertLogs("server.runners", "WARNING"):
+            fallback = await self.runner.prepare(state, context, self.action)
+        self.assertEqual(fallback, await Runner("mock").prepare(state, context, self.action))
+        self.assertEqual(fallback["memory"], context["memory"][-8:])
+        self.assertEqual(len(fallback["worldbook"]), 2)
+        self.assertEqual([a["id"] for a in fallback["state"]["party"]], ["pc", "ally"])
+
+    def test_structured_answer_accepts_whitespace_and_one_fenced_object_with_prose(self):
+        value = {"rolls": [], "worldbook": [], "narration_queries": []}
+        raw = json.dumps(value)
+        self.assertEqual(_structured_answer(f" \n{raw}\t ", PLAN_SCHEMA), value)
+        self.assertEqual(_structured_answer(f"以下为 [JSON] 格式：\n```json\n{raw}\n```\n处理完成。", PLAN_SCHEMA),
+                         value)
+        for invalid in (
+            f"```json\n{raw}\n```\n```json\n{raw}\n```",
+            f"{raw}\n```json\n{raw}\n```",
+            f"```json\n{raw}\n```\n{raw}",
+            '{"rolls":[],"rolls":[],"worldbook":[],"narration_queries":[]}',
+            '{"rolls":[],"worldbook":[],"narration_queries":[NaN]}',
+            '{"rolls":[],"worldbook":[],"narration_queries":[1e999]}',
+            '{"rolls":[],"worldbook":[]}',
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(RunnerError):
+                _structured_answer(invalid, PLAN_SCHEMA)
 
 
 class ScriptTests(unittest.TestCase):
@@ -175,6 +249,71 @@ class ScriptTests(unittest.TestCase):
             {"type": "bubble_start", "bubble_id": "b1", "speaker_id": "dm", "speaker_name": "地下城主"},
             {"type": "bubble_delta", "bubble_id": "b1", "delta": "目前"},
         ])
+
+
+class NarrationRollTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.state = {"party": [{"id": "guide", "name": "向导", "skill_bonuses": {"察觉": 7}}]}
+        self.check = {"label": "侦听脚步", "actor_id": "guide", "kind": "skill",
+                      "check": "察觉", "die": "adv"}
+
+    def test_party_roll_uses_saved_bonus_and_keeps_dice_fields(self):
+        with patch("server.dice._RNG.randint", side_effect=[5, 20]):
+            result = narration_roll(self.state, json.dumps(self.check))
+        self.assertEqual(result, {"label": "侦听脚步", "formula": "adv+7", "rolls": [5, 20],
+                                  "modifier": 7, "total": 27, "natural": 20, "critical": "success",
+                                  "detail": "adv+7 (5, 20) → 27", "source": "narration"})
+
+    def test_free_dice_accept_both_forms(self):
+        for fields in ({}, {"kind": "free"}):
+            with self.subTest(fields=fields), patch("server.dice._RNG.randint", return_value=3):
+                result = narration_roll(self.state, json.dumps({"label": "向导的对手", "formula": "2D6+1", **fields}))
+                self.assertEqual((result["formula"], result["total"], result["source"]), ("2d6+1", 7, "narration"))
+
+    def test_rejects_invalid_requests_before_rolling(self):
+        invalid = [
+            "[", "[]", "null", json.dumps({**self.check, "actor_id": "unknown"}),
+            json.dumps({**self.check, "check": "调查"}), json.dumps({**self.check, "adjustment": True}),
+            json.dumps({**self.check, "formula": "1d20+9"}),
+            json.dumps({**self.check, "total": 20}),
+            json.dumps({**self.check, "label": "\ud800"}),
+            json.dumps({"label": "NPC", "kind": "free", "actor_id": "guide", "formula": "1d20"}),
+            json.dumps({"label": "NPC", "formula": "1d20+1d8"}),
+        ]
+        with patch("server.dice._RNG.randint") as randint:
+            for raw in invalid:
+                with self.subTest(raw=raw), self.assertRaises(ValueError):
+                    narration_roll(self.state, raw)
+            randint.assert_not_called()
+
+    async def test_real_prompt_carries_roll_continuation(self):
+        prompts = []
+
+        async def stream(prompt):
+            prompts.append(prompt)
+            yield "门后传来脚步。"
+
+        runner = Runner("real")
+        runner.agy.stream = stream
+        continuation = {"prior_narration": [{"speaker": "DM", "bubble_id": "b1", "text": "向导侧耳。"}],
+                        "new_rolls": [{"label": "侦听脚步", "total": 18}],
+                        "remaining_rolls": 2, "can_request_rolls": False}
+        result = [chunk async for chunk in runner.narrate(
+            self.state, {"narration_continuation": continuation, "prep_context": {"state": self.state}},
+            {"mode": "ic", "text": "听门后的动静"}, {"summary": "靠近门边"})]
+        self.assertEqual(result, ["门后传来脚步。"])
+        directive, raw = prompts[0].split("以下是本次所需的资料（JSON）\n", 1)
+        bundle = json.loads(raw)
+        self.assertEqual(bundle["narration_continuation"], continuation)
+        self.assertEqual(bundle["state"], self.state)
+        for rule in ("@ROLL <JSON>", "@DIRECTIVES", "原处复位", "玩家首次决策点", "temp_hp", "scene.initiative=[]"):
+            self.assertIn(rule, directive)
+        for mode, canon in (("proactive", "sandbox"), ("smooth", "strict")):
+            _ = [part async for part in runner.narrate(self.state, {"prep_context": {"state": self.state},
+                "director_mode": mode, "canon_mode": canon, "narration_continuation": continuation},
+                {"mode": "ic", "text": "查验"}, {})]
+            self.assertIn("可追查的支线" if canon == "sandbox" else "放回原处", prompts[-1])
+            self.assertIn("主动引入来客" if mode == "proactive" else "有意义的话头", prompts[-1])
 
 
 class DiceTests(unittest.TestCase):
@@ -250,49 +389,68 @@ class ImageTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(received[-1]["status"], expected)
 
 
+class AgyModelDefaultsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_discovery_prefers_carbon_medium_when_available(self):
+        medium = "gemini-4-carbon-medium"
+        high = "gemini-4-carbon-high"
+        cli = AsyncMock(return_value=(0, f"{medium}\tMedium\n{high}\tHigh", ""))
+        with patch("server.runners._capture_cli", cli):
+            self.assertEqual(await _agy_models("agy"), ([(medium, "Medium"), (high, "High")], medium))
+            cli.return_value = (0, f"{medium}\tMedium", "")
+            self.assertEqual(await _agy_models("agy"), ([(medium, "Medium")], medium))
+
+    def test_fallback_and_saved_model(self):
+        with patch.dict("os.environ", {"TRPG_AGY_MODEL": ""}):
+            with patch("server.runners.configuration", return_value={}):
+                self.assertEqual(AgyRunner().config["model"], "gemini-4-carbon-medium")
+            with patch("server.runners.configuration", return_value={"agy": {"model": "gemini-4-carbon-medium"}}):
+                self.assertEqual(AgyRunner().config["model"], "gemini-4-carbon-medium")
+
+
 class ResolutionTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.runner = Runner("real")
-        self.state = {"party": [{"hp": 17, "max_hp": 19}],
+        self.state = {"party": [{"id": "luten", "name": "露弦", "hp": 17, "max_hp": 19}],
                       "scene": {"evidence": ["existing"], "visual_key": "pier"},
                       "inventory": []}
         self.action = {"mode": "ic", "text": "Record the new clue."}
-        self.protocol = {"elapsed_seconds": 6, "time_reason": "检查", "revealed_facts": [],
-                         "hard_constraints": [], "narration_selection": {
-                             "participant_ids": [], "fact_ids": [], "episode_ids": [], "voice_ids": []}}
-        self.rolls = [{"label": "Perception", "formula": "1d20+3", "rolls": [13],
-                       "modifier": 3, "total": 16}]
+        self.directives = {"summary": "查验", "elapsed_seconds": 6, "time_reason": "查看",
+                           "state_directives": [], "visual_key": None, "memory_note": ""}
+        self.rolls = [{"label": "检定", "total": 13}]
 
-    async def test_repair_prompt_carries_locked_rolls_and_diagnostics(self):
-        path = ["scene", "evidence", 1]
-        feedback = {"attempt": 1, "previous_candidate": {"changes": [{"path": path}]},
-                    "previous_presentation": {"summary": "Previously found clue", "mechanical_outcome": "Found."},
-                    "diagnostics": [{"change_index": 0, "path": path, "code": "bad_path",
-                                     "reason": "Replace whole list", "expected": "list[str]"}]}
-        response = {**self.protocol, "summary": "Previously found clue", "mechanical_outcome": "Found.", "visual_key": None,
-                    "changes": [{"path": ["scene", "evidence"], "value_json": '["existing","new"]'}]}
-        with patch.object(self.runner.codex, "ask", new=AsyncMock(return_value=response)) as ask:
-            result = await self.runner.resolve(self.state, {"mechanics_repair": feedback},
-                                               self.action, self.rolls)
-        prompt = ask.call_args.args[0]
-        bundle = json.loads(prompt.split("以下是本次所需的资料（JSON）\n", 1)[1])
-        self.assertEqual(bundle["mechanics_repair"], feedback)
-        self.assertEqual(bundle["authoritative_rolls"], self.rolls)
-        self.assertIn("editable_mechanics", bundle)
-        self.assertIn("scene.evidence", prompt)
-        self.assertEqual(result["changes"], [{"path": ["scene", "evidence"],
-                                              "value": ["existing", "new"]}])
+    async def test_archive_skip_and_all_compile_triggers(self):
+        self.runner.state_runner.ask = AsyncMock(return_value={"changes": [], "visual_key": None})
+        self.state["scene"]["weather"] = "晴"
+        blank = await self.runner.compile_directives(self.state, {}, self.action, [], self.directives, [])
+        self.assertEqual(blank["changes"], [])
+        self.runner.state_runner.ask.assert_not_awaited()
+        for change, scene, rolls, context in (
+            ({"state_directives": ["扣钱"]}, {}, [], {}), ({"visual_key": "road"}, {}, [], {}),
+            ({}, {"in_combat": True}, [], {}), ({}, {"weather": "未知"}, [], {}),
+            ({}, {}, [{"label": "先攻 · 向导"}], {}), ({}, {}, [], {"mechanics_repair": {"attempt": 2}}),
+        ):
+            state = {**self.state, "scene": {**self.state["scene"], **scene}}
+            bubbles = [{"speaker_id": "dm", "text": "雨落在石板上。"}]
+            await self.runner.compile_directives(state, context, self.action, rolls, self.directives | change, bubbles)
+            prompt, schema = self.runner.state_runner.ask.await_args.args
+            self.assertIs(schema, STATE_PATCH_SCHEMA)
+            payload = json.loads(prompt.split("以下是本次所需的资料（JSON）\n")[1])
+            self.assertEqual(payload["ruling"], self.directives | change)
+            self.assertEqual(payload["bubbles"], bubbles)
+            self.assertEqual(payload["authoritative_rolls"], rolls)
+            self.assertIn("editable_mechanics", payload)
+        self.assertEqual(self.runner.state_runner.ask.await_count, 6)
 
     async def test_malformed_patch_keeps_valid_entries_for_repair(self):
-        response = {**self.protocol, "summary": "summary", "mechanical_outcome": "success", "visual_key": None,
+        response = {"visual_key": None,
                     "changes": [
                         {"path": ["party", 0, "hp"], "value_json": "18"},
                         {"path": ["scene", "evidence"], "value_json": "not JSON" + "x" * 2000},
                         {"path": ["scene", "round"], "value_json": "1e999"},
                     ]}
-        with patch.object(self.runner.codex, "ask", new=AsyncMock(return_value=response)):
+        with patch.object(self.runner.state_runner, "ask", new=AsyncMock(return_value=response)):
             with self.assertRaises(MechanicsOutputError) as caught:
-                await self.runner.resolve(self.state, {}, self.action, self.rolls)
+                await self.runner.compile_directives(self.state, {}, self.action, self.rolls, self.directives, [])
         self.assertEqual([item["change_index"] for item in caught.exception.diagnostics], [1, 2])
         self.assertEqual(caught.exception.candidate["changes"][0],
                          {"path": ["party", 0, "hp"], "value": 18})
@@ -302,56 +460,17 @@ class ResolutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(invalid["value_json"].startswith("not JSON"))
 
     async def test_invalid_patch_shapes_use_structured_diagnostics(self):
-        response = {**self.protocol, "summary": "summary", "mechanical_outcome": "success", "visual_key": None,
+        response = {"visual_key": None,
                     "changes": [None, {"path": "scene.evidence", "value_json": []}]}
-        with patch.object(self.runner.codex, "ask", new=AsyncMock(return_value=response)):
+        with patch.object(self.runner.state_runner, "ask", new=AsyncMock(return_value=response)):
             with self.assertRaises(MechanicsOutputError) as caught:
-                await self.runner.resolve(self.state, {}, self.action, self.rolls)
+                await self.runner.compile_directives(self.state, {}, self.action, self.rolls, self.directives, [])
         self.assertEqual([item["code"] for item in caught.exception.diagnostics],
                          ["invalid_change_shape", "invalid_path", "invalid_value_json"])
         self.assertNotIn("value_json", caught.exception.candidate["changes"][1])
 
-    async def test_inspection_uses_targeted_sources_and_delivers_facts_and_limits(self):
-        action = {"mode": "ic", "text": "查看箱子里的东西"}
-        docs = {"current_scene": "- 码头处的木箱原来封好。\n- 露弦的装备一览。",
-                "clues": "- 待查问题：箱内究竟是旧浮标还是废铜铃？\n- 明早核查钟声。",
-                "npcs": "Unrelated NPC spoilers"}
-        response = {**self.protocol, "summary": "找到一排短铁管", "mechanical_outcome": "查验成立",
-                    "revealed_facts": ["木箱里躺着一排短铁管。"], "hard_constraints": ["其余木箱保持密封"],
-                    "visual_key": None,
-                    "changes": [{"path": ["scene", "evidence"], "value_json": '["existing","short tubes"]'}]}
-        with patch.object(self.runner.codex, "ask", new=AsyncMock(return_value=response)) as ask:
-            result = await self.runner.resolve(self.state, {"private": {"documents": docs}}, action, [])
-            current = self.state | {"clues": [{"title": "箱子", "text": "货箱里是短铁管。"}]}
-            await self.runner.resolve(current, {"private": {"documents": docs}}, action, [])
-        prompt = ask.call_args_list[0].args[0]
-        bundle = json.loads(prompt.split("以下是本次所需的资料（JSON）\n", 1)[1])
-        self.assertEqual(bundle["historical_inspection_references"], {
-            "current_scene": ["- 码头处的木箱原来封好。"],
-            "clues": ["- 待查问题：箱内究竟是旧浮标还是废铜铃？"],
-        })
-        self.assertEqual(result["revealed_facts"], ["木箱里躺着一排短铁管。"])
-        self.assertEqual(result["hard_constraints"], ["其余木箱保持密封"])
-        self.assertIn("真实阻碍", prompt)
-        current_prompt = ask.call_args_list[1].args[0]
-        current_bundle = json.loads(current_prompt.split("以下是本次所需的资料（JSON）\n", 1)[1])
-        self.assertEqual(current_bundle["historical_inspection_references"], {
-            "current_scene": ["- 码头处的木箱原来封好。"],
-        })
-        self.assertEqual(current_bundle["state"]["clues"], current["clues"])
-        self.assertNotIn("旧浮标", current_prompt)
-
-    async def test_real_resolution_requires_typed_boundaries_and_selection(self):
-        valid = {**self.protocol, "summary": "裁决", "mechanical_outcome": "行动成立", "changes": [], "visual_key": None}
-        for field, value in (("mechanical_outcome", None), ("revealed_facts", "错误"),
-                             ("hard_constraints", [1]), ("elapsed_seconds", True), ("narration_selection", None)):
-            with self.subTest(field=field), patch.object(self.runner.codex, "ask", new=AsyncMock(return_value=valid | {field: value})):
-                with self.assertRaises(MechanicsOutputError) as caught:
-                    await self.runner.resolve(self.state, {}, self.action, self.rolls)
-                self.assertEqual(caught.exception.diagnostics[0]["path"][0], field)
-
     async def test_ooc_bypasses_repair_payload(self):
-        with patch.object(self.runner.codex, "ask", new=AsyncMock(return_value={"summary": "rules"})) as ask:
+        with patch.object(self.runner.state_runner, "ask", new=AsyncMock(return_value={"summary": "rules"})) as ask:
             result = await self.runner.resolve(self.state, {"mechanics_repair": {"attempt": 1}},
                                                {"mode": "ooc", "text": "Rules?"}, [])
         self.assertEqual(result, {"summary": "rules", "changes": []})
@@ -359,7 +478,7 @@ class ResolutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_ooc_current_time_uses_saved_clock_and_mixed_question_uses_model(self):
         state = {"scene": {"time": "初秋第 5 日 · 13:08:09", "description": "太阳还没升起"}}
-        with patch.object(self.runner.codex, "ask", new=AsyncMock(return_value={"summary": "rules"})) as ask:
+        with patch.object(self.runner.state_runner, "ask", new=AsyncMock(return_value={"summary": "rules"})) as ask:
             current = await self.runner.resolve(state, {}, {"mode": "ooc", "text": "现在是几点？"}, [])
             ask.assert_not_called()
             self.assertEqual(current, {"summary": "现在是初秋第 5 日 · 13:08:09。", "changes": []})
@@ -377,7 +496,7 @@ class ResolutionTests(unittest.IsolatedAsyncioTestCase):
             "resolution": {"summary": "梅在守门。", "hard_constraints": ["不得擅自通过大门。"]},
         }
         bubbles = [{"speaker_id": "dm", "name": "地下城主", "text": "梅在守门。"}]
-        with patch.object(self.runner.codex, "ask", new=AsyncMock(return_value={})) as ask:
+        with patch.object(self.runner.state_runner, "ask", new=AsyncMock(return_value={})) as ask:
             await self.runner.reconcile(state, context, {"mode": "ic"}, bubbles)
         prompt, schema = ask.call_args.args
         source = json.loads(prompt.split("以下是本轮公开资料（JSON）\n", 1)[1])

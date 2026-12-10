@@ -51,7 +51,7 @@ type Scene = {
   location: string; time: string; weather: string; description: string; in_combat: boolean;
   round?: number; prisoners?: Actor[]; enemies?: Actor[]; evidence?: string[];
   initiative?: Array<{name?: string; id?: string; initiative?: number; score?: number; status?: string}>;
-  current_actor?: string; combat_next_actor?: string;
+  current_actor?: string; combat_next_actor?: string; next_actor?: string;
 };
 type Assets = {background: string | null; avatars: Record<string, string>; avatar_originals?: Record<string, string>; status?: string};
 type Action = {text: string; mode: string; request_id: string};
@@ -63,6 +63,7 @@ type Payload = {
     factions?: Array<{name: string; attitude?: string; description: string}>; world: Array<{title: string; text: string}>};
   turns: Turn[]; pending: Pending | null; queued?: Action | null;
   presets: Array<string | {id: string; name?: string}> | Record<string, string>;
+  canon_modes?: string[]; canon_mode?: string;
   director_modes?: string[]; director_mode?: string;
   preset: string; mode: string; assets: Assets; auto_images: boolean; map: AtlasView;
   progression?: Record<string, ProgressionProjection>;
@@ -74,6 +75,7 @@ type Incoming = {
   map_kind?: MapKind; map_key?: string; character_id?: string;
 } & Partial<Payload>;
 type ToolPanel = "roll" | "images" | "character" | "rewind" | "atlas" | "library" | "models" | null;
+const canonModeLabels: Record<string, string> = {strict: "严格模组派", sandbox: "沙盒扩写派"};
 const directorModeLabels: Record<string, string> = {
   smooth: "顺畅推进",
   proactive: "强导演事件",
@@ -584,7 +586,7 @@ function App() {
           case "phase_status":
             setPhase(event.phase ?? "idle");
             setPhaseNote(event.message ?? "");
-            if (event.phase === "adjudicating") {setStream([]); setRolls([]); setError("");}
+            if (event.phase === "prep" || event.phase === "narrating") setError("");
             break;
           case "state_patch":
             setData(previous => previous && ({...previous, state: event.state ?? previous.state, map: event.map ?? previous.map,
@@ -734,8 +736,8 @@ function App() {
   const opening = openingTurn ? "" : scene.description;
   const replacingTurnId = pending?.regenerate ? pending.id : undefined;
   const presets = Array.isArray(data.presets) ? data.presets : Object.keys(data.presets ?? {});
-  const phaseLabel = Object.hasOwn({adjudicating: 1, narrating: 1, saving: 1}, phase)
-    ? ({adjudicating: "规则裁决中", narrating: pending?.mode === "ooc" ? "场外回答中" : "叙事中", saving: "同步存档中"} as Record<string, string>)[phase]
+  const phaseLabel = Object.hasOwn({prep: 1, narrating: 1, ooc: 1, saving: 1, repair: 1}, phase)
+    ? ({prep: "情报填表中", narrating: pending?.mode === "ooc" ? "场外回答中" : "叙事中", ooc: "场外回答中", saving: "同步存档中", repair: "修正存档中"} as Record<string, string>)[phase]
     : outgoing ? "正在提交行动" : pending ? "存档等待恢复" : "等待行动";
   const {companions, people} = partyArchive(party, npcs, data.map.local.accompanying_ids);
   const atlas = (expanded = false) => <Atlas map={data.map} kind={mapKind} selectKind={setMapKind} expanded={expanded}
@@ -792,10 +794,13 @@ function App() {
       <main className={`layout ${wide && !collapsed && data.map ? "with-atlas" : ""}`}>
         <aside className={`rail ${railOpen ? "rail-visible" : ""}`}>
           {scene.in_combat && <section className="card initiative"><h2><Shield size={15}/>先攻顺序</h2><ol>
-            {scene.initiative?.map((entry, index) => <li key={index}
-              className={entry.id === (scene.current_actor ?? scene.combat_next_actor) ? "current" : ""}>
-              <b>{entry.initiative ?? entry.score ?? "—"}</b> {entry.name ?? entry.id} <small>{entry.status}</small>
-            </li>)}
+            {scene.initiative?.map((entry, index) => {
+              const activeActor = scene.current_actor ?? scene.combat_next_actor ?? scene.next_actor;
+              const isCurrent = Boolean(activeActor && (entry.id === activeActor || entry.name === activeActor));
+              return <li key={index} className={isCurrent ? "current" : ""}>
+                <b>{entry.initiative ?? entry.score ?? "—"}</b> {entry.name ?? entry.id} <small>{entry.status}</small>
+              </li>;
+            })}
           </ol></section>}
           {leader && <section className="card pc">
             <div className="pc-heading"><Avatar id={leader.id} name={leader.name} assets={assets} onClick={() => openActor(leader)}/>
@@ -918,6 +923,14 @@ function App() {
                   }}>
                   {(data.director_modes ?? Object.keys(directorModeLabels)).map(id =>
                     <option key={id} value={id}>{directorModeLabels[id] ?? id}</option>)}
+                </select>
+                <select aria-label="考据模式" value={data.canon_mode ?? "strict"}
+                  onChange={event => {
+                    const canon_mode = event.target.value;
+                    if (send({type: "switch_canon_mode", canon_mode})) setData({...data, canon_mode});
+                  }}>
+                  {(data.canon_modes ?? Object.keys(canonModeLabels)).map(id =>
+                    <option key={id} value={id}>{canonModeLabels[id] ?? id}</option>)}
                 </select>
               </div>
             </div>

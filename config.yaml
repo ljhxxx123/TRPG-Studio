@@ -11,7 +11,7 @@ runners:
     args: []
   dsh:
     executable: null
-    model: "deepseek-flash"
+    model: deepseek-flash
     timeout: 180
     args: []
 images:
@@ -23,3 +23,73 @@ images:
   timeout: 180
   background_style: "Dungeons & Dragons 5e Forgotten Realms Waterdeep painterly fantasy environment art, rich cinematic lighting, atmospheric depth, detailed architecture, dark cozy RPG backdrop, wide composition, no text, no watermark, no UI"
   avatar_style: "Dungeons & Dragons 5e fantasy RPG character portrait, chest-up, expressive face, painterly illustration style, warm atmospheric rim lighting, subtle dark vignette background, centered composition, no text, no frame"
+model_roles:
+  prep:
+    agent: dsh
+    model: deepseek-flash
+  narration:
+    agent: agy
+    model: gemini-4-carbon-medium
+  state:
+    agent: codex
+    model: gpt-6.2-sol
+  map:
+    agent: codex
+    model: gpt-6.1-terra
+  image:
+    agent: codex
+    model: gpt-6.2-sol
+agents:
+  - id: codex
+    name: Codex CLI
+    protocol: codex
+    executable: null
+    timeout: 120
+    default_model: gpt-6.2-sol
+    models:
+      - gpt-6.2-sol
+      - gpt-6.2-astra
+      - gpt-6.1-terra
+    roles:
+      - prep
+      - narration
+      - state
+      - map
+      - image
+    args_template: []
+    args: []
+  - id: agy
+    name: 反重力 (Antigravity CLI)
+    protocol: agy
+    executable: null
+    timeout: 300
+    default_model: gemini-4-carbon-medium
+    models:
+      - gemini-4-carbon-high
+      - gemini-4-carbon-medium
+      - gemini-4-neon-medium
+    roles:
+      - prep
+      - narration
+      - state
+      - map
+      - image
+    args_template: []
+    args: []
+  - id: dsh
+    name: DSH CLI
+    protocol: dsh
+    executable: null
+    timeout: 180
+    default_model: deepseek-flash
+    models:
+      - deepseek-flash
+      - deepseek-v4-pro
+    roles:
+      - prep
+      - narration
+      - state
+      - map
+      - image
+    args_template: []
+    args: []

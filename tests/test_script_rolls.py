@@ -58,6 +58,16 @@ class ScriptRollTests(unittest.TestCase):
             {"type": "roll_request", "raw": "not JSON"},
         ])
 
+    def test_long_chunked_and_overflowed_directives_never_leak(self):
+        raw = '{"summary":"' + '敌方先攻' * 300 + '"}'
+        for body, expected in ((raw, raw), ("X" * 16385, "")):
+            for ending in ("", "\r\n"):
+                _, events = parse(["正文\n@DI", "RECTIVES " + body[:255], body[255:], ending])
+                self.assertEqual(bubble_content(events, "b1"), "正文")
+                self.assertEqual(events[-2:], [{"type": "bubble_end", "bubble_id": "b1"},
+                                              {"type": "directives", "raw": expected}])
+                self.assertEqual(sum(e["type"] == "bubble_start" for e in events), 1)
+
     def test_inline_roll_and_similar_speaker_marker_keep_existing_behavior(self):
         _, events = parse(["Say @ROLL {}\n@ROLL", "ER|Roller\nReply"])
         self.assertEqual(bubble_content(events, "b1"), "Say @ROLL {}")
