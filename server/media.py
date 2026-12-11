@@ -250,12 +250,16 @@ class MediaManager:
                    *state.get("scene", {}).get("prisoners", []), *state.get("scene", {}).get("enemies", []))
         for entry in entries:
             speaker = entry.get("id", "")
-            key = _avatar_key(speaker) if self.waterdeep else speaker
-            generic = avatars.get(key)
-            if generic:
-                avatars[speaker] = generic
-                if original := originals.get(key):
-                    originals[speaker] = original
+            candidates = [_avatar_key(speaker) if self.waterdeep else speaker, *entry.get("former_ids", ())]
+            if speaker:
+                candidates.extend((speaker.replace("-", "_"), speaker.replace("_", "-")))
+            for key in candidates:
+                generic = avatars.get(key)
+                if generic:
+                    avatars[speaker] = generic
+                    if original := originals.get(key):
+                        originals[speaker] = original
+                    break
         return {
             "background": self._existing("backgrounds", state.get("scene", {}).get("visual_key", "")),
             "avatars": avatars,

@@ -122,23 +122,24 @@ state: {agent: local-adapter, model: local-model}
 - `id`、`name`、`description`、`system`。
 - `rules_contract` 提供裁决规则，兼容别名 `rules`。 `narration_guidance` 提供文风及呈现约定，`reference_text` 存规则正文。
 - `progression_mode` 为 `milestone` 或 `xp`，默认 `milestone`。新建战役可继承此值，既有战役的应用规则接口只更换规则集绑定。职业、数值和角色卡自动计算仍受应用内置机制约束，自定义规则文本主要供模型裁决参考。
+- `spells` 与 `feats`（可选数组）：自定义该规则集的预设法术目录与预设专长目录（内置 `dnd5e_2014` 已附带完整 PHB 2014 法术表与 42 项标准专长）。每项专长包含必填 `name`、`summary`，以及可选 `aliases`（文本数组）、`prerequisite`（文本）、`ability_options`（半专长允许 +1 的属性键数组，如 `["STR","CON"]`）；同一规则集内的名称与别名不得重复。
 
 ```json
-{"id":"example-rules","name":"港城房规","system":"D&D 5e","rules_contract":"属性检定用 d20 加相关加值。","progression_mode":"milestone"}
+{"id":"example-rules","name":"港城房规","system":"D&D 5e","rules_contract":"属性检定用 d20 加相关加值。","progression_mode":"milestone","feats":[{"name":"观潮者","aliases":["Tidewatcher"],"summary":"感知 +1，能判断本港下一次潮汐的方向。","ability_options":["WIS"]}]}
 ```
 
 ### 角色卡 `characters`
 
 | 用途 | 字段与结构 |
 |---|---|
-| 身份 | `id`、`name`、`description`、`class_id`（兼容 `class`），`level` 为 1–20，默认为 1。内置职业资源与法术成长覆盖 `bard`、`fighter`、`wizard`、`cleric`、`druid`、`paladin`。 |
+| 身份 | `id`、`name`、`description`、`class_id`（兼容 `class`），`level` 为 1–20，默认为 1。内置职业资源与法术成长覆盖 `bard`、`fighter`、`wizard`、`cleric`、`druid`、`paladin`；展示层会自动将英文职业 ID 规范化为中文职业名（保留自定义中文头衔）。 |
 | 角色资料 | `role`、`status`、`attitude`、`location`、`appearance`、`notes`、`voice`、`race`、`subclass` 为文本。`senses`、`languages`、`background`、`belongings`、`assets`、`personal_goal`、`hooks` 可为文本或文本数组。 |
 | 属性 | `attributes`（兼容 `ability_scores`）以 `STR`、`DEX`、`CON`、`INT`、`WIS`、`CHA` 为键，分数 1–30，缺省项补 10。`ability_modifiers`、`ability_check_bonuses`、`saving_throw_bonuses` 是属性到整数的对象。 |
 | 技能 | `saving_proficiencies` 为属性数组，`skill_proficiencies`、`expertise` 为技能名数组，专精项须已熟练。 `skill_bonuses`、`conditional_bonuses`、`passive_scores` 为名称到整数的对象。`check_conditions`、`tool_proficiencies`、`feature_notes` 为名称到文本的对象。 |
 | 战斗和资源 | `ac`、`speed`、`temp_hp`、`gold`、`silver`、`xp`、`next_level_xp`、`initiative_bonus`、`proficiency_bonus`。 `hp`、`hit_dice`、`spell_slots_lv1` 至 `spell_slots_lv9`、`inspiration`、`action_surge`、`second_wind`、`arcane_recovery`、`indomitable`、`superiority_dice`、`channel_divinity`、`wild_shape`、`lay_on_hands`、`cleansing_touch` 可配对应 `max_` 字段，当前值不得超出上限。 |
 | 职业参数 | `hit_die_type`、`inspiration_die`、`superiority_die`、`inspiration_recharge`、`song_of_rest_die` 为文本。`second_wind_bonus`、`maneuver_dc`、`arcane_recovery_levels`、`wild_shape_unlimited` 为非负整数。`jack_of_all_trades`、`artificers_lore`、`ac_uses_dex` 为布尔值。 |
 | 施法 | `casting_ability` 是属性键，`spell_dc` 与 `spell_attack` 为整数。`spellcasting_type` 可取 `known`、`prepared`、`spellbook`、`none`。`cantrips`、`spells`、`rituals`、`spellbook`、`available_spells`、`spell_list`、`prepared_spells` 是数组，每项为法术名或对象，如 `{"name":"侦测魔法","level":1,"ritual":true}`，可加 `summary`、`casting_time`、`range`。`spell_details` 以法术名为键，值为文本或同结构的无 `name` 对象。准备法术必须在可施放列表内，遵守准备上限并去重。 |
-| 武器与专长 | `weapon_attacks` 以武器名为键，值可含 `attack_bonus`（整数）、`damage`、`damage_type`、`damage_dice`、`notes`（文本）、`ability`（属性键）、`proficient`（布尔值）。当主 DM 请求 `weapon_attack` 检定时，服务端会自动读取 `damage` 公式跟掷基础伤害骰（自然 20 自动翻倍骰数）。`feats` 为名称字符串或 `{"name":"专长名","summary":"说明"}` 的数组。 |
+| 武器与专长 | `weapon_attacks` 以武器名为键，值可含 `attack_bonus`（整数）、`damage`、`damage_type`、`damage_dice`、`notes`（文本）、`ability`（属性键）、`proficient`（布尔值）。当主 DM 请求 `weapon_attack` 检定时，服务端会自动读取 `damage` 公式跟掷基础伤害骰（自然 20 自动翻倍骰数）。`feats` 为名称字符串或 `{"name":"专长名","summary":"说明","aliases":["英文名"],"ability":"WIS"}` 的数组。 |
 
 后端按属性、等级和职业补算数值，保留支持显式输入的加值。预览时核对计算结果。
 
@@ -181,7 +182,7 @@ state: {agent: local-adapter, model: local-model}
 | `POST /api/library/{kind}` | 直接提交资料对象，创建成功为 201。可提交核对后的预览结果。 |
 | `POST /api/campaigns/switch` | `{"id":"example-harbor","campaign_id":"waterdeep-tidebell"}`。 `id` 为目标，`campaign_id` 为操作前活动战役的 ID，返回目标战役快照。 |
 | `POST /api/campaigns/ruleset` | `{"id":"example-rules","campaign_id":"example-harbor"}`。将已存在的规则集绑定到活动战役。 |
-| `POST /api/campaigns/party` | `{"id":"example-ally","campaign_id":"example-harbor"}` 引用已有卡，或用 `{"character":{"id":"example-ally","name":"盟友"},"campaign_id":"example-harbor"}` 直接追加角色。创建成功为 201。 |
+| `POST /api/campaigns/party` | `{"id":"example-ally","campaign_id":"example-harbor"}` 引用已有卡、`{"character":{"id":"example-ally","name":"盟友"},"campaign_id":"example-harbor"}` 直接追加角色，或 `{"npc_id":"guard","campaign_id":"example-harbor"}` 将当前战役 NPC 晋升为同行队友（自动匹配资料库模板并同步队伍里程碑进度）。创建成功为 201。 |
 | `GET /api/settings/models` | 读取当前 `model_roles`、`agents` 与本机可执行文件探测结果 `probes`。 |
 | `POST /api/settings/models/discover` | `{"agent_id":"dsh","refresh":true}` 或 `{"protocol":"codex","executable":null,"refresh":true}`，探测可用模型列表。 |
 | `PUT /api/settings/models` | 提交完整的 `agents` 与五角色 `model_roles`，热更新并持久化到 `config.yaml`。 |

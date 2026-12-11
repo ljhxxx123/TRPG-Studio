@@ -3,6 +3,8 @@ import hashlib
 import math
 import re
 
+from .character_identity import public_names
+
 
 def landmark(key, name, ward, x, y, summary, *aliases, public=True):
     return dict(id=key, name=name, ward=ward, x=x, y=y, summary=summary,
@@ -109,6 +111,10 @@ def public_mentions(state):
     return "\n".join(value for value in parts if isinstance(value, str))
 
 
+def mentioned_in_scene(actor, description):
+    return any(name.split("·")[0] in description for name in public_names(actor))
+
+
 def saved_tokens(state, key):
     return state.get("map", {}).get("local_tokens", {}).get(key, {})
 
@@ -125,8 +131,9 @@ def merge_map_positions(state, updates):
     if not isinstance(updates, list):
         return
     scene = state["scene"]
-    known = {a["id"]: a["name"] for group in (scene.get("enemies", []), scene.get("prisoners", []),
+    known = {a["id"]: a for group in (scene.get("enemies", []), scene.get("prisoners", []),
              public_npcs(state), state.get("party", [])) for a in group if a.get("id") and a.get("name")}
+    former_to_party = {fid: a["id"] for a in state.get("party", []) for fid in a.get("former_ids", ())}
     pin = campaign_pin(state)
     key = pin["id"]
     saved = saved_tokens(state, key)
@@ -134,8 +141,8 @@ def merge_map_positions(state, updates):
     for row in updates:
         if not isinstance(row, dict):
             continue
-        actor = row.get("id")
-        if not isinstance(actor, str) or actor not in known or row.get("name") != known[actor]:
+        actor = former_to_party.get(row.get("id"), row.get("id"))
+        if not isinstance(actor, str) or actor not in known or row.get("name") not in public_names(known[actor]):
             continue
         label, faction = row.get("label"), row.get("faction")
         if not isinstance(label, str) or len(label) > 48 or faction not in FACTIONS:
@@ -220,7 +227,7 @@ def local_actors(state, pin, roster):
             away.add(actor_id)
             continue
         if roster is None:
-            present = location or actor["name"].split("·")[0] in description
+            present = location or mentioned_in_scene(actor, description)
         else:
             present = actor_id in roster and (location or not roster[actor_id].get("encounter"))
         if present:

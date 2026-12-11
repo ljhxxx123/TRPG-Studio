@@ -5,6 +5,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .character_bonuses import CAMPAIGN_ID
+from .character_identity import normalize_snapshot
 from .progression import add_progression_defaults
 
 
@@ -92,7 +93,8 @@ class Store:
                     "UPDATE turns SET record = ? WHERE id = ?", (encode(record), turn_id)
                 )
 
-        pending = self.pending()
+        pending_row = self.db.execute("SELECT job FROM pending").fetchone()
+        pending = json.loads(pending_row[0]) if pending_row else None
         if pending and backfill(pending.get("pre_state")):
             self.db.execute("UPDATE pending SET job = ?", (encode(pending),))
         self.db.execute("INSERT INTO settings VALUES (?, ?)", (migration, encode(True)))
@@ -106,7 +108,8 @@ class Store:
             return "strict"
         if row is None and key == "director_mode":
             return "smooth"
-        return json.loads(row[0]) if row is not None else default
+        value = json.loads(row[0]) if row is not None else default
+        return normalize_snapshot(value) if key == "initial_state" else value
 
     def set_setting(self, key, value):
         with self.db:
@@ -117,7 +120,10 @@ class Store:
 
     def pending(self):
         row = self.db.execute("SELECT job FROM pending").fetchone()
-        return json.loads(row[0]) if row else None
+        if row:
+            job = json.loads(row[0])
+            normalize_snapshot(job.get("pre_state"), legacy=not job.get("public_identity_version"))
+            return job
 
     def queued(self):
         row = self.db.execute("SELECT action FROM queued").fetchone()
@@ -145,6 +151,7 @@ class Store:
                 self.db.execute("DELETE FROM queued")
             elif not job["regenerate"]:
                 self.reserve(job)
+            job["public_identity_version"] = 1
             self.db.execute("INSERT INTO pending VALUES (1, ?)", (encode(job),))
 
     def checkpoint(self, job):
@@ -155,13 +162,13 @@ class Store:
         with self.db:
             self.db.execute(
                 "UPDATE turns SET active = 1, record = ? WHERE id = ?",
-                (encode(record), record["id"]),
+                (encode({**record, "public_identity_version": 1}), record["id"]),
             )
             self.db.execute("DELETE FROM pending")
 
     def records(self, *, before=None, include_timing=False):
         fields = """json_remove(record, '$.pre_state', '$.post_state', '$.resolution', '$.preset', '$.director_mode', '$.canon_mode', '$.prep_context', '$.directives', '$.timing',
-                               '$.worldbook_requested', '$.narration_queries', '$.memory_note', '$.mechanics_diagnostics')"""
+                               '$.worldbook_requested', '$.narration_queries', '$.memory_note', '$.mechanics_diagnostics', '$.public_identity_version')"""
         if include_timing:
             fields += """, CASE WHEN json_extract(record, '$.mode') = 'ic'
                                   AND json_type(record, '$.timing.elapsed_seconds') = 'integer'
@@ -206,13 +213,18 @@ class Store:
         row = self.db.execute(
             "SELECT record FROM turns WHERE active = 1 ORDER BY id DESC LIMIT 1"
         ).fetchone()
-        return json.loads(row[0]) if row else None
+        if row:
+            record = json.loads(row[0])
+            for key in ("pre_state", "post_state"):
+                normalize_snapshot(record.get(key), legacy=not record.get("public_identity_version"))
+            return record
 
     def state(self):
         row = self.db.execute(
-            "SELECT json_extract(record, '$.post_state') FROM turns WHERE active = 1 ORDER BY id DESC LIMIT 1"
+            "SELECT json_extract(record, '$.post_state'), json_extract(record, '$.public_identity_version') "
+            "FROM turns WHERE active = 1 ORDER BY id DESC LIMIT 1"
         ).fetchone()
-        state = json.loads(row[0]) if row else self.setting("initial_state")
+        state = normalize_snapshot(json.loads(row[0]), legacy=not row[1]) if row else self.setting("initial_state")
         if ruleset := self.setting("ruleset_id"):
             state["ruleset_id"] = ruleset
         return state
@@ -224,10 +236,10 @@ class Store:
             if self.pending():
                 raise ValueError("请先处理未完成的回合。")
             latest = self.db.execute(
-                "SELECT id, json_extract(record, '$.post_state') FROM turns "
+                "SELECT id, json_extract(record, '$.post_state'), json_extract(record, '$.public_identity_version') FROM turns "
                 "WHERE active = 1 ORDER BY id DESC LIMIT 1"
             ).fetchone()
-            state = json.loads(latest[1]) if latest else self.setting("initial_state")
+            state = normalize_snapshot(json.loads(latest[1]), legacy=not latest[2]) if latest else self.setting("initial_state")
             result = mutate(state)
             if latest:
                 self.db.execute(

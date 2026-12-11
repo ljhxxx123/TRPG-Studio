@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import {Atlas, type AtlasView, type MapKind} from "./Atlas";
 import {partyArchive} from "./partyArchive";
+import type {LearnedFeat} from "./featSelection";
 import AppControls from "./AppControls";
 import ImportCenter from "./ImportCenter";
 import ModelSettings from "./ModelSettings";
@@ -33,6 +34,7 @@ type Actor = SpellSlots & {
   wild_shape?: number; max_wild_shape?: number; lay_on_hands?: number; max_lay_on_hands?: number;
   cleansing_touch?: number; max_cleansing_touch?: number;
   inspiration_die?: string; description?: string; attitude?: string; location?: string; appearance?: string; notes?: string;
+  former_ids?: string[];
   level?: number; temp_hp?: number; speed?: number; hit_dice?: number; max_hit_dice?: number; hit_die_type?: string;
   spell_slots_lv2?: number; max_spell_slots_lv2?: number; casting_ability?: Ability;
   saving_proficiencies?: Ability[]; skill_proficiencies?: string[];
@@ -46,6 +48,7 @@ type Actor = SpellSlots & {
   conditional_bonuses?: Record<string, number>; passive_scores?: Record<string, number>;
   weapon_attacks?: Record<string, {attack_bonus: number; damage: string; damage_type: string; notes?: string}>;
   check_conditions?: Record<string, string>; tool_proficiencies?: Record<string, string>; feature_notes?: Record<string, string>;
+  feats?: LearnedFeat[];
 };
 type Scene = {
   location: string; time: string; weather: string; description: string; in_combat: boolean;
@@ -154,7 +157,7 @@ function signed(value: number | undefined) {
 }
 
 function hasCheckStats(person: Actor) {
-  return [person.proficiency_bonus, person.initiative_bonus, person.spell_attack, person.spell_dc].some(value => value != null)
+  return !!person.feats?.length || [person.proficiency_bonus, person.initiative_bonus, person.spell_attack, person.spell_dc].some(value => value != null)
     || [person.attributes, person.ability_modifiers, person.ability_check_bonuses, person.saving_throw_bonuses,
       person.skill_bonuses, person.conditional_bonuses, person.passive_scores, person.weapon_attacks,
       person.check_conditions].some(group => group && Object.keys(group).length > 0);
@@ -170,7 +173,14 @@ function CheckStats({person}: {person: Actor}) {
   const skillGroups = [
     ["技能检定", person.skill_bonuses, true], ["条件检定", person.conditional_bonuses, true],
   ] as const;
-  const notes = [["检定条件", person.check_conditions], ["种族、背景与职业特性", person.feature_notes]] as const;
+  const feats = Object.fromEntries((person.feats ?? []).map(feat => {
+    const name = typeof feat === "string" ? feat : feat.name;
+    const summary = (typeof feat !== "string" && feat.summary) || person.feature_notes?.[name] || "";
+    const increase = typeof feat !== "string" && feat.ability ? `已选：${abilityNames[feat.ability]} +1` : "";
+    return [name, [summary, increase].filter(Boolean).join(" ")];
+  }));
+  const features = Object.fromEntries(Object.entries(person.feature_notes ?? {}).filter(([name]) => !Object.hasOwn(feats, name)));
+  const notes = [["检定条件", person.check_conditions], ["种族、背景与职业特性", features], ["专长", feats]] as const;
   const weapons = Object.entries(person.weapon_attacks ?? {});
 
   return <section className="check-sheet" aria-label="检定加值">
@@ -213,14 +223,19 @@ function CheckStats({person}: {person: Actor}) {
 }
 
 function resolveActor(selected: Actor, state: Payload["state"]): Actor {
-  const find = (people?: Actor[]) => people?.find(person => person.id.toLowerCase() === selected.id.toLowerCase());
+  const key = selected.id.toLowerCase();
+  const find = (people?: Actor[]) => people?.find(person =>
+    person.id.toLowerCase() === key
+    || person.former_ids?.some(fid => fid.toLowerCase() === key)
+    || Boolean(person.name && selected.name && person.name === selected.name));
   const party = find(state.party), npc = find(state.npcs);
   const prisoner = find(state.scene.prisoners), enemy = find(state.scene.enemies);
   if (selected.id === "dm") return {...selected, role: "地下城主",
     description: "地下城主描绘场景、扮演遇见的人物，并根据行动与骰点裁定冒险的进展。"};
   // Prefer the party's identity and dossier, but take live encounter values from the scene.
-  const actor = {...(party || npc || prisoner || enemy ? {id: selected.id, name: selected.name} : selected),
-    ...enemy, ...prisoner, ...npc, ...party};
+  const identity = party ? {id: party.id, name: party.name}
+    : (npc || prisoner || enemy ? {id: selected.id, name: selected.name} : selected);
+  const actor = {...identity, ...enemy, ...prisoner, ...npc, ...party};
   const encounter = enemy ?? prisoner;
   if (encounter) {
     for (const key of ["hp", "max_hp", "ac", "temp_hp"] as const) {
@@ -239,7 +254,7 @@ function resolveActor(selected: Actor, state: Payload["state"]): Actor {
 const dossierTabs = {overview: "概览与档案", checks: "检定与战斗", spells: "法术与能力", portrait: "外观与头像"} as const;
 type DossierTab = keyof typeof dossierTabs;
 
-function DossierResources({person, slotsOnly = false}: {person: Actor; slotsOnly?: boolean}) {
+function actorResourceRows(person: Actor, slotsOnly = false) {
   const fields = [
     ...spellSlots(person).filter(({current, max}) => current || max).map(({level, current, max}) => [`${level} 环法术位`, current, max] as const),
     ...(!slotsOnly ? [
@@ -250,7 +265,11 @@ function DossierResources({person, slotsOnly = false}: {person: Actor; slotsOnly
       ["圣疗池", person.lay_on_hands, person.max_lay_on_hands], ["净化之触", person.cleansing_touch, person.max_cleansing_touch],
     ] as const : []),
   ] as const;
-  const rows = fields.filter(([, current, max]) => current || max);
+  return fields.filter(([, current, max]) => current || max);
+}
+
+function DossierResources({person, slotsOnly = false}: {person: Actor; slotsOnly?: boolean}) {
+  const rows = actorResourceRows(person, slotsOnly);
   const die = !slotsOnly && person.inspiration_die;
   if (!rows.length && !die) return null;
   return <section className="dossier-block"><h3>{slotsOnly ? "剩余法术位" : "职业与战斗资源"}</h3><div className="dossier-resources">
@@ -502,6 +521,7 @@ function App() {
   const dialog = useRef<HTMLElement>(null);
   const dossierTrigger = useRef<HTMLElement | null>(null);
   const [rewindId, setRewindId] = useState(0);
+  const [recruitingId, setRecruitingId] = useState<string | null>(null);
   const [customHint, setCustomHint] = useState("");
   const [railOpen, setRailOpen] = useState(false);
   const [mapKind, setMapKind] = useState<MapKind>("local");
@@ -721,6 +741,26 @@ function App() {
     setPanel("character");
   }
   function openRewind(id: number) {setRewindId(id); setPanel("rewind");}
+  async function recruitCompanion(npcId: string) {
+    if (!data || busy || pending || queued || recruitingId) return;
+    setRecruitingId(npcId);
+    setError("");
+    try {
+      const response = await fetch("/api/campaigns/party", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({npc_id: npcId, campaign_id: data.campaign.id}),
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null);
+        throw new Error(payload?.detail || "加入同行失败，请稍后重试。");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRecruitingId(null);
+    }
+  }
 
   if (!data) return <main className="loading"><Compass size={40}/><h1>TRPG Studio</h1><p>{error || "正在载入战役档案…"}</p></main>;
   const {state: {party, scene, inventory, quests, npcs, world, clues, factions}, assets, turns, pending, queued} = data;
@@ -740,6 +780,7 @@ function App() {
     ? ({prep: "情报填表中", narrating: pending?.mode === "ooc" ? "场外回答中" : "叙事中", ooc: "场外回答中", saving: "同步存档中", repair: "修正存档中"} as Record<string, string>)[phase]
     : outgoing ? "正在提交行动" : pending ? "存档等待恢复" : "等待行动";
   const {companions, people} = partyArchive(party, npcs, data.map.local.accompanying_ids);
+  const partyMemberIds = new Set(party.flatMap(member => [member.id.toLowerCase(), ...(member.former_ids ?? []).map(fid => fid.toLowerCase())]));
   const atlas = (expanded = false) => <Atlas map={data.map} kind={mapKind} selectKind={setMapKind} expanded={expanded}
     portrait={(id, name) => <Avatar id={id} name={name} assets={assets}/>} openActor={openActor} leader={leader}
     enlarge={() => setPanel("atlas")} close={() => wide ? setCollapsed(true) : setDrawer(false)}
@@ -810,8 +851,8 @@ function App() {
             {playerProgression && (playerProgression.xp != null || !playerProgression.xp_only) &&
               <div className="pc-xp"><XpTrack info={playerProgression}/></div>}
             <div className="stats"><span><Shield size={13}/>护甲等级 <b>{leader.ac}</b></span><span><Landmark size={13}/><b>{leader.gold} gp · {leader.silver} sp</b></span></div>
-            <Resource label="1 环法术位" current={leader.spell_slots_lv1} max={leader.max_spell_slots_lv1}/>
-            <Resource label="诗人激励" current={leader.inspiration} max={leader.max_inspiration}/>
+            {actorResourceRows(leader).map(([label, current, max]) =>
+              current != null && max != null ? <Resource key={label} label={label} current={current} max={max}/> : null)}
             {hasCheckStats(leader) && <button type="button" className="check-sheet-button" onClick={() => openActor(leader, "checks")}><Dices size={14}/>检定加值</button>}
           </section>}
           <section className="card companion-list">
@@ -820,13 +861,13 @@ function App() {
             {companions.map(person => <details key={person.id}>
               <summary><Avatar id={person.id} name={person.name} assets={assets} onClick={() => openActor(person)}/><span>{person.name}
                 {canLevelUp(data.progression?.[person.id]) && <small className="companion-level-ready xp-ready">可升级</small>}</span>
-                <small>{person.hp != null ? `${person.hp}/${person.max_hp}` : person.status}</small><ChevronDown size={13}/></summary>
-              <div className="companion-detail"><p>{person.role} {person.ac ? `· AC ${person.ac}` : ""}</p>
+                <small>{person.hp != null ? `${person.hp}/${person.max_hp}${person.temp_hp ? ` (+${person.temp_hp})` : ""}` : person.status}</small><ChevronDown size={13}/></summary>
+              <div className="companion-detail"><p>{[person.role, person.level ? `${person.level} 级` : "", person.ac ? `AC ${person.ac}` : ""].filter(Boolean).join(" · ")}</p>
                 {person.status && <p>{person.status}</p>}
-                <Resource label="1 环法术位" current={person.spell_slots_lv1} max={person.max_spell_slots_lv1}/>
-                <Resource label="奥术回想" current={person.arcane_recovery} max={person.max_arcane_recovery}/>
-                <Resource label="动作如潮" current={person.action_surge} max={person.max_action_surge}/>
-                <Resource label="回气" current={person.second_wind} max={person.max_second_wind}/>
+                {person.attitude && <p>态度：{person.attitude}</p>}
+                {person.notes && <p className="clue-text">{person.notes}</p>}
+                {actorResourceRows(person).map(([label, current, max]) =>
+                  current != null && max != null ? <Resource key={label} label={label} current={current} max={max}/> : null)}
                 {person.inspiration_die && <p>持有激励骰 {person.inspiration_die}</p>}
                 {hasCheckStats(person) && <button type="button" className="check-sheet-button" aria-label={`查看${person.name}的检定加值`} onClick={() => openActor(person, "checks")}><Dices size={14}/>检定加值</button>}
                 <button onClick={() => openActor(person)}>角色详情</button>
@@ -852,7 +893,12 @@ function App() {
                 {person.description && <p>{person.description}</p>}
                 {person.appearance && <p>{person.appearance}</p>}
                 {person.notes && <p className="clue-text">{person.notes}</p>}
-                <button onClick={() => openActor(person)}>角色详情</button></details>)}
+                <button onClick={() => openActor(person)}>角色详情</button>
+                {!partyMemberIds.has(person.id.toLowerCase()) && <button type="button"
+                  disabled={busy || Boolean(pending) || Boolean(queued) || recruitingId === person.id}
+                  onClick={() => void recruitCompanion(person.id)}>
+                  {recruitingId === person.id ? "加入中…" : "加入同行"}
+                </button>}</details>)}
               {tab === "world" && <>
                 {world.map(({title, text}) => <details key={title}><summary>{title}<ChevronDown size={13}/></summary><p className="clue-text">{text}</p></details>)}
                 {factions?.map(({name, attitude, description}) => <details key={name}><summary>{name}<ChevronDown size={13}/></summary>

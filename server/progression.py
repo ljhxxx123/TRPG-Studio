@@ -6,6 +6,7 @@ from copy import deepcopy
 from .character_bonuses import (
     ABILITY_CODES, fill_missing, recalculate_level_bonuses,
 )
+from .character_identity import normalize_role
 
 XP = (0, 0, 300, 900, 2700, 6500, 14000, 23000, 34000, 48000, 64000, 85000,
       100000, 120000, 140000, 165000, 195000, 225000, 265000, 305000, 355000)
@@ -172,6 +173,9 @@ def add_progression_defaults(state):
     for actor in state.get("party", []):
         if not isinstance(actor, dict) or type(actor.get("level")) is not int or not 1 <= actor["level"] <= 20:
             continue
+        previous_role = actor.get("role")
+        normalize_role(actor)
+        changed |= actor.get("role") != previous_role
         if not has_class_template(actor):
             continue
         cls = actor["class_id"]
@@ -235,13 +239,13 @@ def cantrip_names(actor):
     return spell_names(actor, actor.get("cantrips", []))
 
 
-def bound_spell_ruleset(state, ruleset):
+def bound_ruleset(state, ruleset):
     # Library also uses the progression helpers when importing character sheets.
     from .library import BUILTIN_RULESET, DEFAULT_RULESET
 
     if ruleset is not None:
-        if ruleset.get("id") == DEFAULT_RULESET and "spells" not in ruleset:
-            return BUILTIN_RULESET
+        if ruleset.get("id") == DEFAULT_RULESET:
+            return {**BUILTIN_RULESET, **ruleset}
         return ruleset
     identifier = state.get("ruleset_id") or DEFAULT_RULESET
     return BUILTIN_RULESET if identifier == DEFAULT_RULESET else {"id": identifier}
@@ -249,6 +253,15 @@ def bound_spell_ruleset(state, ruleset):
 
 def spell_keys(spell):
     return {canonical_spell(name).casefold() for name in (spell["name"], *spell.get("aliases", []))}
+
+
+def feat_keys(feat):
+    names = (feat,) if isinstance(feat, str) else (feat["name"], *feat.get("aliases", []))
+    return {name.strip().casefold() for name in names}
+
+
+def owned_feat_keys(actor):
+    return {key for feat in actor.get("feats", []) for key in feat_keys(feat)}
 
 
 def spell_names(actor, values):
@@ -419,9 +432,11 @@ def progression_info(state, actor, ruleset=None):
     die = CLASSES[cls][0]
     mode = casting_mode(actor, subclass)
     slots = spell_slots(actor, next_level, subclass)
-    ruleset = bound_spell_ruleset(state, ruleset)
+    ruleset = bound_ruleset(state, ruleset)
     catalog = ruleset.get("spells", [])
     source = {"id": ruleset.get("id"), "name": ruleset.get("name") or ruleset.get("id"), "total_spells": len(catalog)}
+    feats = ruleset.get("feats", [])
+    owned = owned_feat_keys(actor)
     maximum = max_spell_level(slots)
     limit, options, formula = preparation_info(actor, spell_slots(actor, level, subclass), mode, ruleset)
     subclass_level, subclass_names = SUBCLASSES[cls]
@@ -446,6 +461,8 @@ def progression_info(state, actor, ruleset=None):
         "new_cantrip_count": cantrip_count(cls, next_level, subclass) - cantrip_count(cls, level, subclass),
         "can_replace_spell": level < 20 and mode == "known" and bool(actor.get("spells")),
         "max_spell_level": maximum, "spell_list_source": source,
+        "feat_list_source": {"id": source["id"], "name": source["name"], "total_feats": len(feats)},
+        "feat_options": [{**entry, "owned": not owned.isdisjoint(feat_keys(entry))} for entry in feats],
         **spell_choice_info(actor, next_level, subclass, catalog, maximum),
         "next_spell_slots": slots, "next_resources": class_resources(actor, next_level, subclass),
         "spellcasting_mode": mode, "preparation_limit": limit, "preparation_options": options,
@@ -510,6 +527,39 @@ def read_choices(message, field, capacity):
     return choices
 
 
+def learn_feat(actor, value, info):
+    if not isinstance(value, dict) or type(value.get("from_catalog", False)) is not bool:
+        raise ValueError("专长格式无效。")
+    name = bounded_text(value.get("name"), "专长名称", 80)
+    key = name.casefold()
+    entry = next((item for item in info["feat_options"] if key in feat_keys(item)), None)
+    if key in owned_feat_keys(actor) or entry and entry["owned"]:
+        raise ValueError("角色已经拥有该专长。")
+    if value.get("from_catalog"):
+        if entry is None or ("ruleset_id" in value and value["ruleset_id"] != info["feat_list_source"]["id"]):
+            raise ValueError("所选专长须来自当前规则集。")
+        feat = named_feature(entry, "专长")
+        options = entry.get("ability_options", [])
+    else:
+        feat = named_feature(value, "专长")
+        options = []
+    if options:
+        selected = value.get("ability")
+        if selected not in options:
+            raise ValueError("请选择该专长允许提升的一项属性。")
+        score = actor["attributes"].get(selected, 10)
+        if score >= 20:
+            raise ValueError("专长的属性提升不能超过 20。")
+        actor["attributes"][selected] = score + 1
+        feat["ability"] = selected
+    elif "ability" in value:
+        raise ValueError("该专长没有可选择的属性提升。")
+    if entry and value.get("from_catalog") and entry.get("aliases"):
+        feat["aliases"] = list(entry["aliases"])
+    actor["feats"].append(feat)
+    actor.setdefault("feature_notes", {})[feat["name"]] = feat["summary"]
+
+
 def apply_asi(actor, message, info):
     increases = message.get("ability_increases", {})
     feat = message.get("feat")
@@ -522,11 +572,7 @@ def apply_asi(actor, message, info):
     if feat is not None:
         if increases:
             raise ValueError("属性提升和专长只能二选一。")
-        feat = named_feature(feat, "专长")
-        if any((entry.get("name") if isinstance(entry, dict) else entry) == feat["name"] for entry in actor["feats"]):
-            raise ValueError("角色已经拥有该专长。")
-        actor["feats"].append(feat)
-        actor.setdefault("feature_notes", {})[feat["name"]] = feat["summary"]
+        learn_feat(actor, feat, info)
         return
     if (any(key not in ABILITY_CODES or type(value) is not int or value not in (1, 2)
             for key, value in increases.items()) or sum(increases.values()) != 2):
@@ -641,7 +687,7 @@ def resize_resource(actor, field, maximum, previous_maximum=0):
 def level_up_character(state, message, ruleset=None):
     """Validate one level and replace the original actor only after all choices succeed."""
     previous = selected_actor(state, message)
-    ruleset = bound_spell_ruleset(state, ruleset)
+    ruleset = bound_ruleset(state, ruleset)
     info = progression_info(state, previous, ruleset)
     if not info["can_level_up"]:
         raise ValueError(info["reason"])

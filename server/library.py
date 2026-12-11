@@ -11,10 +11,12 @@ import yaml
 
 from .campaign import PROJECT_DIR, SOURCE_DIR
 from .character_bonuses import ABILITY_CODES, CAMPAIGN_ID, SKILL_ABILITIES, recalculate_level_bonuses
-from .mechanics import RESOURCES
+from .character_identity import CLASS_NAMES, normalize_role, rename_actor, update_profile
+from .feats_dnd5e_2014 import FEATS
+from .mechanics import RESOURCES, SPEAKER_ID
 from .progression import (
-    CLASSES, add_progression_defaults, canonical_spell, class_resources, preparation_info,
-    spell_entry, spell_keys, spell_slots, spellbook_rituals,
+    CLASSES, add_progression_defaults, canonical_spell, class_resources, has_class_template,
+    preparation_info, spell_entry, spell_keys, spell_slots, spellbook_rituals,
 )
 from .spells_dnd5e_2014 import SPELLS
 
@@ -28,7 +30,7 @@ BUILTIN_RULESET = {
     "description": "使用 2014 年版 D&D 第五版规则。",
     "rules_contract": "使用 2014 年版 D&D 5e 规则进行检定、战斗、施法与休息。",
     "narration_guidance": "以已裁决的结果为准，保留玩家对其角色行动与台词的控制。",
-    "progression_mode": "milestone", "reference_text": "", "spells": SPELLS,
+    "progression_mode": "milestone", "reference_text": "", "spells": SPELLS, "feats": FEATS,
 }
 BUILTIN_CHARACTERS = ("luten", "fenwick", "tarka")
 BUILTIN_CAMPAIGN = {
@@ -40,12 +42,6 @@ ABILITY_NAMES = {
     "体质": "CON", "constitution": "CON", "智力": "INT", "intelligence": "INT",
     "感知": "WIS", "智慧": "WIS", "wisdom": "WIS", "魅力": "CHA", "charisma": "CHA",
     **{code.lower(): code for code in ABILITY_CODES},
-}
-CLASS_NAMES = {
-    "吟游诗人": "bard", "游吟诗人": "bard", "诗人": "bard", "战士": "fighter",
-    "法师": "wizard", "牧师": "cleric", "德鲁伊": "druid", "圣武士": "paladin", "圣骑士": "paladin",
-    "野蛮人": "barbarian", "武僧": "monk", "游侠": "ranger", "游荡者": "rogue", "盗贼": "rogue",
-    "术士": "sorcerer", "邪术师": "warlock", "奇械师": "artificer",
 }
 SKILL_NAMES = dict(zip(
     ("athletics", "acrobatics", "sleight of hand", "stealth", "arcana", "history", "investigation",
@@ -194,7 +190,7 @@ def character(data):
             result["milestone_reason"] = reason
     if "progression_mode" in data:
         result["progression_mode"] = mode(data["progression_mode"])
-    raw_class = data.get("class_id", data.get("class", ""))
+    raw_class = data.get("class_id") or data.get("class", "")
     if raw_class != "":
         name = string(raw_class, "职业", 80, required=True)
         result["class_id"] = CLASS_NAMES.get(name, name.casefold())
@@ -260,12 +256,8 @@ def character(data):
     if "weapon_attacks" in data:
         result["weapon_attacks"] = mapping(data["weapon_attacks"], "weapon_attacks", weapon)
     if "feats" in data:
-        result["feats"] = sequence(data["feats"], "feats", lambda value, key: (
-            string(value, key, 140, required=True) if isinstance(value, str) else {
-                "name": string(object_value(value, key).get("name", ""), key, 140, required=True),
-                "summary": string(value.get("summary", ""), key, 4000),
-            }
-        ))
+        result["feats"] = sequence(data["feats"], "feats", learned_feat)
+    normalize_role(result)
     validate_resources(result)
     return result
 
@@ -365,6 +357,39 @@ def catalog_spell(value, field):
     return result
 
 
+def feat_aliases(value, field):
+    return sequence(value, field, lambda val, label: string(val, label, 80, required=True), limit=50)
+
+
+def learned_feat(value, field):
+    if isinstance(value, str):
+        return string(value, field, 140, required=True)
+    data = object_value(value, field)
+    result = {"name": string(data.get("name", ""), field, 140, required=True),
+              "summary": string(data.get("summary", ""), field, 4000)}
+    if "aliases" in data:
+        result["aliases"] = feat_aliases(data["aliases"], f"{field}.aliases")
+    if "ability" in data:
+        result["ability"] = ability(data["ability"], f"{field}.ability")
+    return result
+
+
+def catalog_feat(value, field):
+    data = object_value(value, field)
+    result = {"name": string(data.get("name"), f"{field}.name", 80, required=True),
+              "summary": string(data.get("summary"), f"{field}.summary", 500, required=True)}
+    if "aliases" in data:
+        result["aliases"] = feat_aliases(data["aliases"], f"{field}.aliases")
+    if "prerequisite" in data:
+        result["prerequisite"] = string(data["prerequisite"], f"{field}.prerequisite", 500)
+    if "ability_options" in data:
+        options = sequence(data["ability_options"], f"{field}.ability_options", ability, limit=6)
+        if not options or len(options) != len(set(options)):
+            raise ValueError(f"{field}.ability_options 需要至少一项属性，且不得重复。")
+        result["ability_options"] = options
+    return result
+
+
 def ruleset(data):
     data = object_value(data, "规则")
     spells = sequence(data.get("spells", []), "spells", catalog_spell, limit=2000)
@@ -374,6 +399,15 @@ def ruleset(data):
         if "" in keys or names.intersection(keys):
             raise ValueError("规则集中的法术名称与别名不得为空或重复。")
         names.update(keys)
+    feats = sequence(data.get("feats", FEATS if data.get("id") == DEFAULT_RULESET else []),
+                     "feats", catalog_feat, limit=2000)
+    feat_names = set()
+    for entry in feats:
+        for name in (entry["name"], *entry.get("aliases", [])):
+            key = name.casefold()
+            if key in feat_names:
+                raise ValueError(f"规则集中的专长名称与别名不得重复：{name}。")
+            feat_names.add(key)
     return {
         **identity(data),
         "system": string(data.get("system", "自定义"), "规则系统", 120, required=True),
@@ -381,7 +415,7 @@ def ruleset(data):
         "narration_guidance": string(data.get("narration_guidance", ""), "叙事指引", 20000),
         "reference_text": string(data.get("reference_text", ""), "规则参考", 100000),
         "progression_mode": mode(data.get("progression_mode", "milestone")),
-        "spells": spells,
+        "spells": spells, "feats": feats,
     }
 
 
@@ -411,6 +445,10 @@ def roster(value, field, *, initiative=False):
         for key in ("role", "location", "appearance", "attitude", "status", "voice", "notes"):
             if key in item:
                 who[key] = string(item[key], f"{label}.{key}", 4000)
+        if raw_class := item.get("class_id") or item.get("class"):
+            name = string(raw_class, f"{label}.class", 80, required=True)
+            who["class_id"] = CLASS_NAMES.get(name, name.casefold())
+        normalize_role(who)
         validate_resources(who)
         return who
     result = sequence(value, field, entry)
@@ -505,6 +543,7 @@ MARKDOWN_FIELDS = {
     "skill_proficiencies": ("skill proficiencies", "proficient skills", "熟练技能", "技能熟练"),
     "skill_bonuses": ("skills", "skill bonuses", "技能", "技能加值", "技能检定"),
     "expertise": ("expertise", "专精", "专家技能"),
+    "feats": ("feats", "专长", "已学专长"),
     "feature_notes": ("features", "traits", "features & traits", "features and traits", "class features",
                       "特性", "特性与专长", "职业特性", "种族特性", "种族、背景与职业特性"),
     "cantrips": ("cantrips", "戏法"),
@@ -517,7 +556,7 @@ MARKDOWN_FIELDS = {
 }
 SECTION_FIELDS = {"cantrips", "spells", "spellbook", "prepared_spells", "available_spells", "rituals",
                   "skill_proficiencies", "saving_proficiencies", "skill_bonuses", "saving_throw_bonuses",
-                  "expertise", "belongings", "feature_notes"}
+                  "expertise", "belongings", "feature_notes", "feats"}
 PROSE_FIELDS = {"background", "description", "appearance"}
 FIELD_LOOKUP = {alias: field for field, aliases in MARKDOWN_FIELDS.items() for alias in aliases}
 INLINE_STATS = re.compile(
@@ -626,7 +665,7 @@ def markdown_character(text, fallback):
             data[field] = match[2]
             section = None
         elif line and section in SECTION_FIELDS and indent > section_indent and (
-            section in ("feature_notes", "saving_throw_bonuses", "skill_bonuses") or re.match(r"\s*[-*+]\s+", raw)
+            section in ("feature_notes", "feats", "saving_throw_bonuses", "skill_bonuses") or re.match(r"\s*[-*+]\s+", raw)
         ):
             markdown_section(data, section, line, ring, continuation=not re.match(r"\s*[-*+]\s+", raw))
         elif match and (code := find_ability(match[1])) and re.match(r"\d+", match[2]):
@@ -645,7 +684,10 @@ def markdown_character(text, fallback):
                 data["max_hit_dice"] = int(hit_dice[4] or hit_dice[1])
     if raw_class := data.pop("class", ""):
         data["class_id"], class_level = class_and_level(raw_class)
-        data.setdefault("role", raw_class)
+        # A pure class/level field already has separate structured values.
+        class_only = re.sub(r"(?:lv\.?|level)\s*\d+|\d+\s*级|\d+\s*$", "", raw_class, flags=re.I).strip()
+        if class_only.casefold() != data["class_id"].casefold():
+            data.setdefault("role", raw_class)
         if class_level:
             data.setdefault("level", class_level)
     for field in ("level", "hp", "max_hp", "ac", "speed", "xp"):
@@ -673,6 +715,14 @@ def spell_ring(label):
 
 
 def markdown_section(data, section, line, ring, *, continuation=False):
+    if section == "feats":
+        parts = re.split(r"[：:]\s*", line, maxsplit=1)
+        feats = data.setdefault(section, [])
+        if len(parts) == 2:
+            feats.append({"name": parts[0], "summary": parts[1]})
+        else:
+            feats.extend(name.strip() for name in re.split(r"[、,，]", line) if name.strip())
+        return
     if section == "belongings":
         data.setdefault(section, []).append(line.strip())
         return
@@ -769,14 +819,18 @@ class Library:
         elif kind == "characters" and identifier in BUILTIN_CHARACTERS:
             path = PROJECT_DIR / "library" / "characters" / f"{identifier}.json"
         item = json.loads(path.read_text(encoding="utf-8"))
+        if kind == "characters":
+            normalize_role(item)
         if kind == "rulesets":
             item.setdefault("spells", [])
+            item.setdefault("feats", [])
         return item
 
     def index(self):
-        fields = ("id", "name", "description", "system", "ruleset_id", "progression_mode", "class_id", "level")
+        fields = ("id", "name", "description", "system", "ruleset_id", "progression_mode", "class_id", "level", "role")
         builtin = {key: BUILTIN_RULESET[key] for key in fields if key in BUILTIN_RULESET}
         builtin["spell_count"] = len(BUILTIN_RULESET["spells"])
+        builtin["feat_count"] = len(BUILTIN_RULESET["feats"])
         results = {"rulesets": [builtin], "characters": [], "campaigns": [deepcopy(BUILTIN_CAMPAIGN)]}
         for identifier in BUILTIN_CHARACTERS:
             item = self.get("characters", identifier)
@@ -794,6 +848,7 @@ class Library:
                 row = {key: item[key] for key in fields if key in item}
                 if kind == "rulesets":
                     row["spell_count"] = len(item["spells"])
+                    row["feat_count"] = len(item["feats"])
                 results[kind].append(row)
         return results
 
@@ -863,15 +918,182 @@ class Library:
                 temp.unlink(missing_ok=True)
         return item
 
-    def add_character(self, state, data):
+    def _slug_key(self, value):
+        return re.sub(r"[-_]+", "_", (value or "").strip().lower())
+
+    def find_character_template(self, identifier="", name=""):
+        target_key = self._slug_key(identifier)
+        target_name = (name or "").strip()
+        seen = set()
+        candidates = []
+        folder = self.checked("library", "characters")
+        if folder.is_dir():
+            for entry in sorted(folder.glob("*.json")):
+                seen.add(entry.stem)
+                candidates.append(self.get("characters", entry.stem))
+        for builtin_id in BUILTIN_CHARACTERS:
+            if builtin_id not in seen:
+                candidates.append(self.get("characters", builtin_id))
+        name_matches = []
+        for item in candidates:
+            if target_key and self._slug_key(item.get("id")) == target_key:
+                return item
+            if target_name and item.get("name", "").strip() == target_name:
+                name_matches.append(item)
+        return name_matches[0] if len(name_matches) == 1 else None
+
+    def _absorb_matching_npcs(self, state, actor, *, extra_ids=()):
+        npcs = state.get("npcs")
+        if not isinstance(npcs, list):
+            return []
+        actor_key = self._slug_key(actor["id"])
+        extra_keys = {self._slug_key(item) for item in extra_ids if item}
+        actor_name = actor.get("name", "").strip()
+        kept = []
+        matched = []
+        for npc in npcs:
+            if not isinstance(npc, dict):
+                kept.append(npc)
+                continue
+            npc_id = npc.get("id", "")
+            npc_key = self._slug_key(npc_id)
+            same_id = bool(npc_key and (npc_key == actor_key or npc_key in extra_keys))
+            same_name = bool(actor_name and npc.get("name", "").strip() == actor_name)
+            if same_id or same_name:
+                matched.append(npc)
+            else:
+                kept.append(npc)
+        if not matched and not extra_ids:
+            return []
+        state["npcs"] = kept
+        former_ids = list(actor.get("former_ids", []))
+        for old_id in [*extra_ids, *(npc.get("id") for npc in matched)]:
+            if old_id and old_id != actor["id"] and old_id not in former_ids:
+                former_ids.append(old_id)
+        for npc in matched:
+            for alias in [*npc.get("former_names", ()), npc.get("name")]:
+                if alias and alias != actor["name"] and alias not in actor.get("former_names", ()):
+                    actor.setdefault("former_names", []).append(alias)
+            note = (npc.get("notes") or "").strip()
+            if note and note not in (actor.get("notes") or ""):
+                existing = (actor.get("notes") or "").strip()
+                actor["notes"] = f"{existing}\n{note}" if existing else note
+            if npc.get("role") and (not actor.get("role") or actor["role"] in CLASS_NAMES):
+                update_profile(actor, {"role": npc["role"]})
+            if npc.get("attitude") and not actor.get("attitude"):
+                actor["attitude"] = npc["attitude"]
+            if npc.get("status") and not actor.get("status"):
+                actor["status"] = npc["status"]
+        if former_ids:
+            actor["former_ids"] = former_ids
+            old_set = set(former_ids)
+            for tokens in state.get("map", {}).get("local_tokens", {}).values():
+                if not isinstance(tokens, dict):
+                    continue
+                for old_id in former_ids:
+                    if old_id in tokens:
+                        moved = tokens.pop(old_id)
+                        if isinstance(moved, dict):
+                            moved["faction"] = "self"
+                        tokens.setdefault(actor["id"], moved)
+            for row in state.get("scene", {}).get("initiative", []):
+                if isinstance(row, dict) and row.get("id") in old_set:
+                    row["id"] = actor["id"]
+        rename_actor(state, actor, actor["name"])
+        return matched
+
+    def _sync_party_progression(self, state, actor):
+        party = state.get("party", [])
+        if not party or not has_class_template(actor):
+            return
+        leader = party[0]
+        mode_name = actor.get("progression_mode") or state.get("progression_mode", "milestone")
+        if mode_name == "milestone":
+            leader_level = leader.get("level", 1) if type(leader.get("level")) is int else 1
+            leader_pending = leader.get("pending_level_ups", 0) if type(leader.get("pending_level_ups")) is int else 0
+            target = min(20, leader_level + leader_pending)
+            current = actor["level"] + (actor.get("pending_level_ups", 0) if type(actor.get("pending_level_ups")) is int else 0)
+            if target > current:
+                actor["pending_level_ups"] = min(20 - actor["level"], target - actor["level"])
+                actor.setdefault("milestone_reason", "与队伍当前里程碑进度同步。")
+        elif mode_name == "xp" and type(leader.get("xp")) is int:
+            if not (type(actor.get("xp")) is int and actor["xp"] >= leader["xp"]):
+                actor["xp"] = leader["xp"]
+
+    def add_character(self, state, data, *, promote_npc=False, sync_milestone=False, extra_npc_ids=()):
         actor = initialize_character(character(data), state)
         scene = state.get("scene", {})
-        occupied = {row.get("id") for roster_rows in (state["party"], state.get("npcs", []),
-                    scene.get("enemies", []), scene.get("prisoners", [])) for row in roster_rows}
-        if actor["id"] in occupied:
+        rosters = (state["party"], scene.get("enemies", []), scene.get("prisoners", []))
+        if not promote_npc:
+            rosters = (*rosters, state.get("npcs", []))
+        occupied = {row.get("id", "").lower() for roster_rows in rosters
+                    for row in roster_rows if isinstance(row, dict) and row.get("id")}
+        if actor["id"].lower() in occupied:
             raise FileExistsError(f"战役中已存在角色 ID {actor['id']}。")
+        if promote_npc:
+            self._absorb_matching_npcs(state, actor, extra_ids=extra_npc_ids)
+            actor.setdefault("accompanying", True)
+            if actor.get("accompanying") is not False:
+                actor.setdefault("location", "")
+                actor.setdefault("status", "随队同行")
+        if sync_milestone:
+            self._sync_party_progression(state, actor)
         state["party"].append(actor)
         return actor
+
+    def promote_companion(self, state, *, npc_id="", name="", fields=None):
+        raw_id = (npc_id or "").strip().lower()
+        raw_name = (name or "").strip()
+        scene = state.get("scene", {})
+        for row in (*scene.get("enemies", []), *scene.get("prisoners", [])):
+            if isinstance(row, dict) and raw_id and row.get("id", "").lower() == raw_id:
+                raise FileExistsError(f"战役中已存在敌对或受押角色 ID {raw_id}。")
+        for member in state.get("party", []):
+            member_ids = {member.get("id", "").lower(), *(fid.lower() for fid in member.get("former_ids", ()))}
+            if (raw_id and raw_id in member_ids) or (raw_name and member.get("name", "").strip() == raw_name):
+                raise FileExistsError(f"角色已在队伍中：{member['name']}。")
+        npc = next(
+            (row for row in state.get("npcs", [])
+             if (raw_id and row.get("id", "").lower() == raw_id)
+             or (raw_name and row.get("name", "").strip() == raw_name)),
+            None,
+        )
+        resolved_name = raw_name or (npc or {}).get("name", "").strip()
+        resolved_id = raw_id or (npc or {}).get("id", "").strip().lower()
+        template = self.find_character_template(resolved_id, resolved_name)
+        extra = {k: v.strip() for k, v in (fields or {}).items()
+                 if k in ("role", "status", "attitude", "description", "appearance", "notes")
+                 and isinstance(v, str) and v.strip()}
+        if template is not None:
+            actor = self.add_character(
+                state, {**template, "name": resolved_name or template["name"]}, promote_npc=True, sync_milestone=True,
+                extra_npc_ids=(resolved_id,) if resolved_id else (),
+            )
+            if "role" in extra and (not actor.get("role") or actor["role"] in CLASS_NAMES):
+                update_profile(actor, {"role": extra["role"]})
+            if "status" in extra:
+                actor["status"] = extra["status"]
+            if "attitude" in extra:
+                actor["attitude"] = extra["attitude"]
+            if "notes" in extra and extra["notes"] not in (actor.get("notes") or ""):
+                existing = (actor.get("notes") or "").strip()
+                actor["notes"] = f"{existing}\n{extra['notes']}" if existing else extra["notes"]
+            return actor
+        if npc is None:
+            if not (resolved_id and SPEAKER_ID.fullmatch(resolved_id) and resolved_name):
+                raise FileNotFoundError("未找到可加入同行的角色。")
+            base = {"id": resolved_id, "name": resolved_name}
+        else:
+            base = deepcopy(npc)
+            state["npcs"] = [row for row in state.get("npcs", []) if row is not npc]
+        update_profile(base, extra)
+        if resolved_name != base["name"]:
+            rename_actor(state, base, resolved_name)
+        base["accompanying"] = True
+        base["location"] = ""
+        base["status"] = extra.get("status") or base.get("status") or "随队同行"
+        state["party"].append(base)
+        return base
 
     def build_campaign(self, item, rule):
         public_fields = ("scene", "npcs", "quests", "inventory", "clues", "factions", "world")

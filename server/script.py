@@ -20,7 +20,7 @@ def strip_dm_prefix(text: str) -> str:
 
 class ScriptParser:
     def __init__(self, aliases: dict[str, str] | None = None, *,
-                 player=None, waterdeep=True, start_index=0):
+                 player=None, waterdeep=True, start_index=0, speaker_ids=()):
         self._speaker = ("dm", "地下城主")
         self._aliases = (_PORTRAIT_IDS if waterdeep else {}) | (aliases or {})
         self._player_ids = set(_PLAYER_IDS if waterdeep else {"pc", "player"})
@@ -28,6 +28,7 @@ class ScriptParser:
         if player:
             self._player_ids.add(player["id"])
             self._player_names.add(player["name"])
+        self._known_ids = {"dm", *self._player_ids, *self._aliases.values(), *speaker_ids}
         self._bubble = None
         self._index = start_index
         self._line_start = True
@@ -80,7 +81,8 @@ class ScriptParser:
         speaker_id, speaker_name = match.groups()
         speaker_id = speaker_id.lower()
         speaker_name = speaker_name.strip() if speaker_name else speaker_id
-        speaker_id = self._aliases.get(speaker_name, speaker_id)
+        if speaker_id not in self._known_ids:
+            speaker_id = self._aliases.get(speaker_name, speaker_id)
         self._pending_newlines = ""
         self._leading = ""
         self._end(events)

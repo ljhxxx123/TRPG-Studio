@@ -168,7 +168,7 @@ presets:
         })
         add_progression_defaults(state)
         self.assertEqual(actor["class_id"], "fighter")
-        self.assertEqual(actor["role"], "fighter")
+        self.assertEqual(actor["role"], "战士")
         self.assertEqual(actor["saving_proficiencies"], ["STR", "CON"])
         self.assertNotIn("casting_ability", actor)
         self.assertNotIn("feature_notes", actor)

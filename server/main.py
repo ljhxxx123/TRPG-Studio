@@ -66,7 +66,7 @@ class CampaignRuntime:
             engine = Engine(store, private, Runner(self.mode, settings=self.settings),
                             lambda emit: MediaManager(emit, offline=self.mode == "mock",
                                                       settings=self.settings, campaign_id=campaign_id, campaign_name=campaign["name"],
-                                                      **media_args), self.mode)
+                                                      **media_args), self.mode, library=self.library)
             engine.show_model_names(self.settings)
             # Validate the view before admitting clients or giving up the previous lock.
             engine.snapshot()
@@ -304,11 +304,21 @@ async def join_party(payload: dict):
     engine = active_engine(payload.get("campaign_id"))
     require_idle(engine)
     library = app.state.runtime.library
-    character = (library.get("characters", payload["id"]) if "id" in payload else
-                 library.preview("characters", {"data": payload.get("character")}))
-    engine.store.update_current_state(lambda state: library.add_character(state, character))
+    if "npc_id" in payload:
+        npc_id = payload.get("npc_id")
+        if not isinstance(npc_id, str) or not npc_id.strip():
+            raise ValueError("角色 ID 无效。")
+        actor = engine.store.update_current_state(
+            lambda state: library.promote_companion(state, npc_id=npc_id)
+        )
+    else:
+        character = (library.get("characters", payload["id"]) if "id" in payload else
+                     library.preview("characters", {"data": payload.get("character")}))
+        actor = engine.store.update_current_state(
+            lambda state: library.add_character(state, character, promote_npc=True, sync_milestone=True)
+        )
     engine.refresh()
-    return {"id": character["id"], "name": character["name"]}
+    return {"id": actor["id"], "name": actor["name"]}
 
 
 @app.get("/api/settings/models")

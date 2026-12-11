@@ -82,7 +82,7 @@ def _ic_turns(context):
 def cast_candidates(state):
     scene = state.get("scene", {})
     characters = [*state.get("party", []), *state.get("npcs", []),
-                  *scene.get("prisoners", []), *scene.get("enemies", [])]
+                  *scene.get("prisoners", []), *scene.get("enemies", []), *scene.get("initiative", [])]
     cast = {}
     profile_fields = ("attitude", "location", "description", "appearance", "notes", "voice", "status")
     for actor in characters:
@@ -91,6 +91,8 @@ def cast_candidates(state):
             profile = {field: _clip(value, 500) for field in profile_fields
                        if (value := _public_text(actor.get(field)))}
             profile.update({key: actor[key] for key in ("hp", "max_hp") if type(actor.get(key)) is int})
+            if aliases := [alias for old in actor.get("former_names", ()) if (alias := _public_text(old))]:
+                profile["former_names"] = aliases
             cast.setdefault(identifier, {
                 "id": identifier, "name": name,
                 "role": _clip(_public_text(actor.get("role", "")), 110),
@@ -101,14 +103,17 @@ def cast_candidates(state):
 def _actor_aliases(cast):
     aliases = {}
     for actor in cast.values():
-        name = actor["name"]
-        parts = re.split(r"\s*[&、/]\s*", name)
-        variants = {name, *parts, *(part.split("·", 1)[0] for part in parts),
+        names = [actor["name"], *actor.get("former_names", ())]
+        parts = [part for name in names for part in re.split(r"\s*[&、/]\s*", name)]
+        variants = {*names, *parts, *(part.split("·", 1)[0] for part in parts),
                     *(part.split("（", 1)[0] for part in parts)}
         for alias in sorted(variants, key=lambda item: (-len(item), item)):
             if len(alias) >= 2:
-                aliases.setdefault(alias, actor["id"])
-    return aliases
+                if alias in aliases and aliases[alias] != actor["id"]:
+                    aliases[alias] = None
+                else:
+                    aliases[alias] = actor["id"]
+    return {alias: actor for alias, actor in aliases.items() if actor is not None}
 
 
 def _named_voices(text, aliases):

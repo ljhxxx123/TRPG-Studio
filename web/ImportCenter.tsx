@@ -3,7 +3,8 @@ import {BookOpen, Check, FileInput, LibraryBig, ScrollText, Users, X} from "luci
 import "./library.css";
 
 type Kind = "campaigns" | "rulesets" | "characters";
-type Entry = {id: string; name: string; description?: string; system?: string; class_id?: string; level?: number};
+type Entry = {id: string; name: string; description?: string; system?: string; role?: string; class_id?: string; level?: number;
+  spell_count?: number; feat_count?: number};
 type Campaign = {id: string; name: string; ruleset_id: string};
 type Catalog = Record<Kind, Entry[]>;
 type Fields = Record<string, string>;
@@ -20,6 +21,7 @@ const labels: Record<string, string> = {
   clueRows: "初始线索（每行填写 标题 | 正文）", worldRows: "世界书条目（每行填写 标题 | 正文）",
   style: "默认叙事预设", background: "角色背景", skills: "熟练技能（用顿号分隔）",
   spells: "法术书（每行填写 法术名 | 环阶）",
+  featRows: "已拥有的专长（每行填写 名称 | 效果，效果可省略）",
 };
 const examples: Record<Kind, object> = {
   campaigns: {id: "mist-harbor", name: "雾港来信", description: "一封未署名的信将队伍引向灯塔。", ruleset_id: "dnd5e_2014",
@@ -29,11 +31,12 @@ const examples: Record<Kind, object> = {
   rulesets: {id: "harbor-rules", name: "雾港房规", system: "D&D 5e（2024）", description: "雾港调查团使用的房规。",
     rules_contract: "只有失败会带来后果时才要求检定。", narration_guidance: "通过可观察的细节呈现线索。",
     progression_mode: "milestone", reference_text: "相同线索经两个独立来源印证后，队伍可获得新的调查方向。",
+    feats: [{name: "观潮者", aliases: ["Tidewatcher"], summary: "感知 +1，能判断本港下一次潮汐的方向。", prerequisite: "曾在海港生活", ability_options: ["WIS"]}],
     spells: [{name: "辨潮术", aliases: ["Read the Tide"], level: 1, school: "预言", classes: ["bard", "druid", "wizard"],
       ritual: true, casting_time: "1 动作", range: "自身", summary: "预知此处下一次涨潮或落潮的时间。"}]},
   characters: {id: "lin", name: "林舟", class_id: "wizard", level: 2, hp: 12, max_hp: 12, ac: 12, speed: 30,
     attributes: {STR: 8, DEX: 14, CON: 12, INT: 16, WIS: 12, CHA: 10}, skill_proficiencies: ["奥秘", "调查"],
-    spellbook: [{name: "护盾术", level: 1}], prepared_spells: ["护盾术"], background: "前灯塔学徒。"},
+    spellbook: [{name: "护盾术", level: 1}], prepared_spells: ["护盾术"], feats: ["观潮者"], background: "前灯塔学徒。"},
 };
 
 async function request(path: string, body?: unknown) {
@@ -97,11 +100,14 @@ function Editor({kind, catalog, campaign, reload}: {
       if (fields.style) {result.presets = {...advanced.presets, default: fields.style}; result.default_preset = "default";}
       for (const key of ["npcRows","clueRows","worldRows","style"]) delete result[key];
     }
-    if (kind === "rulesets" && fields.catalogSpells?.trim()) {
-      const spells = JSON.parse(fields.catalogSpells);
-      if (!Array.isArray(spells)) throw new Error("法术目录须为 JSON 数组。");
-      result.spells = spells;
-      delete result.catalogSpells;
+    if (kind === "rulesets") {
+      for (const [key, field, label] of [["catalogSpells", "spells", "法术"], ["catalogFeats", "feats", "专长"]]) {
+        if (!fields[key]?.trim()) continue;
+        const entries = JSON.parse(fields[key]);
+        if (!Array.isArray(entries)) throw new Error(label + "目录须为 JSON 数组。");
+        result[field] = entries;
+        delete result[key];
+      }
     }
     if (kind === "characters") {
       for (const key of ["level", "hp", "max_hp", "ac", "speed"]) if (fields[key]) result[key] = Number(fields[key]);
@@ -115,6 +121,8 @@ function Editor({kind, catalog, campaign, reload}: {
       if (fields.spells) result.spellbook = pairs(fields.spells).map(([name, ring]) => ({name, level: Number(ring || 1)}));
       delete result.skills;
       if (fields.spells) delete result.spells;
+      if (fields.featRows?.trim()) result.feats = pairs(fields.featRows).map(([name, summary]) => summary ? {name, summary} : name);
+      delete result.featRows;
     }
     return result;
   }
@@ -173,7 +181,10 @@ function Editor({kind, catalog, campaign, reload}: {
         {kind === "rulesets" && <>{field("system")}{field("rules_contract", true)}{field("narration_guidance", true)}{field("reference_text", true)}
           <label className="full">法术目录（可选，JSON 数组）<textarea className="json-source" rows={5}
             placeholder={'[{"name":"辨潮术","level":1,"classes":["druid"],"ritual":true}]'}
-            value={fields.catalogSpells ?? ""} onChange={event => set("catalogSpells", event.target.value)}/></label></>}
+            value={fields.catalogSpells ?? ""} onChange={event => set("catalogSpells", event.target.value)}/></label>
+          <label className="full">专长目录（可选，JSON 数组）<textarea className="json-source" rows={5}
+            placeholder={'[{"name":"观潮者","summary":"感知 +1，能判断潮汐方向。","ability_options":["WIS"]}]'}
+            value={fields.catalogFeats ?? ""} onChange={event => set("catalogFeats", event.target.value)}/></label></>}
         {kind === "campaigns" && <label>绑定规则集<select value={fields.ruleset_id ?? "dnd5e_2014"} onChange={event => set("ruleset_id", event.target.value)}>
           {catalog.rulesets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
         {kind !== "characters" && <label>升级模式<select value={fields.progression_mode ?? ""} onChange={event => set("progression_mode", event.target.value)}>
@@ -188,9 +199,9 @@ function Editor({kind, catalog, campaign, reload}: {
             {["npcRows","quests","clueRows","worldRows","style"].map(key => field(key, true))}
           </details></>}
         {kind === "characters" && <>{field("class_id")}{["level","hp","max_hp","ac","speed"].map(key => field(key, false, true))}
-          <details className="full"><summary>六维属性、技能、法术与背景</summary>
+          <details className="full"><summary>六维属性、技能、法术、专长与背景</summary>
             <div className="library-fields">{["STR","DEX","CON","INT","WIS","CHA"].map(key => field(key,false,true))}</div>
-            {field("skills")}{field("spells",true)}{field("background",true)}
+            {field("skills")}{field("spells",true)}{field("featRows",true)}{field("background",true)}
           </details></>}
         {kind !== "rulesets" && <details className="full"><summary>其他结构化字段</summary>
           <label>扩展字段（JSON 对象）<textarea className="json-source" value={extra} onChange={event => setExtra(event.target.value)} rows={5}
@@ -230,7 +241,8 @@ export default function ImportCenter({campaign, party, onClose}: {campaign: Camp
       <div className="library-columns" role="tabpanel"><section className="library-list"><h3>已有{sections[kind].noun}</h3>
         {catalog[kind].map(item => {
           const active = kind === "characters" ? party.includes(item.id) : item.id === (kind === "campaigns" ? campaign.id : campaign.ruleset_id);
-          return <article key={item.id}><strong>{item.name}</strong><small>{item.system || item.class_id || item.id}</small>
+          return <article key={item.id}><strong>{item.name}</strong><small>{item.system || item.role || item.class_id || item.id}</small>
+            {kind === "rulesets" && <small>{item.spell_count ?? 0} 条法术 · {item.feat_count ?? 0} 项专长</small>}
             {item.description && <p>{item.description}</p>}
             {active ? <span className="active-item"><Check size={13}/>{kind === "characters" ? "已在队伍" : "当前使用"}</span>
               : <button disabled={working} onClick={() => void apply(item)}>{sections[kind].action}</button>}

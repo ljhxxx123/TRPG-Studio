@@ -76,8 +76,13 @@ STATE_PATCH_SCHEMA = _object(
 )
 RECONCILE_SCHEMA = _object(
     scene_description=STRING,
-    party_updates=_array(_object(id=STRING, accompanying={"type": "boolean"}, status=STRING,
-                                 location=STRING, public_quote=STRING)),
+    party_joins=_array(_object(id=STRING, name=STRING, role=STRING, status=STRING,
+                               description=STRING, appearance=STRING, notes=STRING,
+                               public_quote=STRING)),
+    party_updates=_array(_object(id=STRING, name=STRING, accompanying={"type": "boolean"}, status=STRING,
+                                 location=STRING, attitude=STRING,
+                                 description=STRING, appearance=STRING, notes=STRING,
+                                 public_quote=STRING)),
     map_positions=_array(_object(id=STRING, name=STRING, faction={"type": "string", "enum": ["self", "ally", "enemy", "neutral"]},
                                  label=STRING)),
     elapsed_seconds={"type": ["integer", "null"]},
@@ -117,7 +122,11 @@ def _planned_roll(state, item):
         raise RunnerError("自动检定的类型、骰式或临时加值无效")
 
     actor_id = item["actor_id"]
-    actor = next((entry for entry in state.get("party", []) if entry["id"] == actor_id), None)
+    actor = next(
+        (entry for entry in state.get("party", [])
+         if entry["id"] == actor_id or actor_id in entry.get("former_ids", ())),
+        None,
+    )
     if actor is None:
         raise RunnerError(f"自动检定找不到队伍角色 {actor_id}")
 
@@ -211,6 +220,8 @@ state 为回合开始状态。changes 每项是从 state 根到
 只使用 editable_mechanics 中允许的路径和类型；列表下标使用从 0 开始的整数。
 队友已离队、留守、分头行动或独自前往别处时，将 party[index].accompanying 设为 false，
 同步填写当前 status 和实际 location。重新汇合随行时设为 true，更新 status，清空固定 location 以随队移动。
+随行同行者在探索、交涉或战斗中发生行动、姿态、伤势或资源消耗（如生命值、法术位、圣疗池、回气等）变化时，
+同步更新对应的 party[index].status 与资源数值，勿只更新 party[0] 而遗漏同行队员。
 例如改动有效的 HP 字段时可写 {"path":["party",0,"hp"],"value_json":"17"}。
 scene.evidence 只接受整个字符串列表，禁止逐项补丁、数字下标和追加符号。增减物证时，
 复制 state.scene.evidence 的原有项目，再做必要增删并提交完整新数组，例如
@@ -237,7 +248,8 @@ STATE_PATCH_DIRECTIVE = """
 根据已锁定的 ruling.state_directives、ruling.visual_key 与 authoritative_rolls，对照本轮已公开的 bubbles，
 把本轮已确认的硬状态变化编译为符合 editable_mechanics 的 changes 与 visual_key。不得重新裁决，
 也不得额外扣血、扣钱或发放物品。若指令为空且缺少天气，仅补上合理的具体中文天气。
-里程碑资格或经验仅按已裁决的奖励发放。pending_level_ups 范围 0 至 19，加当前等级不超过 20；
+里程碑资格或经验仅按已裁决的奖励发放，参与该事件的随行同行者（state.party 中随队角色）须与主角一并发放。
+pending_level_ups 范围 0 至 19，加当前等级不超过 20；
 milestone_reason 记录 200 字内的公开理由。xp 使用角色累计值（缺失时用战役 xp，再缺失按 0）加本轮奖励，
 范围 0 至 355000。有职业模板角色不得直接改 level。
 """ + PATCH_RULES
@@ -1494,7 +1506,7 @@ PREP_SCHEMA = _object(
     worldbook_key_facts={**_array(STRING), "maxItems": 8}, history_digest={"type": "string", "maxLength": 450},
     narration_queries={**_array(STRING), "maxItems": 4},
 )
-LARGE_PROFILE_FIELDS = {"appearance", "available_spells", "spell_list"}
+LARGE_PROFILE_FIELDS = {"appearance", "available_spells", "spell_list", "former_ids"}
 PREP_PROFILE_FIELDS = LARGE_PROFILE_FIELDS | {"passive_scores", "hooks", "personal_goal"}
 
 
@@ -1696,7 +1708,7 @@ NPC 会主动行动，仅在有独特信息或行动时发言。日常约 150–
 目标明确（消痕、拆查护墙板暗格、压价接委托、赴约等）即使用主角或同伴最擅长的方式本轮结算到底，
 常规风险可直接申请检定，无需检定就不掷骰。不要因手法未指定或尚未再次点头拆成琐碎回合。
 不替主角说话、做重大承诺或创设新的玩家选择。旁白用 @DM（开篇默认），台词独占一行标
-@speaker_id|中文显示名 后换行写正文。严禁给玩家角色创建气泡、输出工具调用、代码围栏或泄露幕后资料。
+@speaker_id|中文显示名 后换行写正文。未知真名时沿用公开称呼；揭晓真名时沿用原 speaker_id，在本人台词（“我叫……”）或旁白正文（“旧称呼的真名是……”）明确指认，不要只在气泡标题中更名。严禁给玩家角色创建气泡、输出工具调用、代码围栏或泄露幕后资料。
 检定时连续独占一行或多行 @ROLL <JSON> 后立刻停笔，等待真实骰点。禁止假定结果。每行最多 1024 字符。
 存档角色示例 @ROLL {"label":"暗格查验","actor_id":"fenwick","kind":"skill","check":"调查","die":"1d20"}
 kind 支持 skill、ability、save、initiative、spell_attack、weapon_attack，check 用存档键，先攻与法术攻击填空，
@@ -1705,8 +1717,8 @@ die 可为 1d20、adv、dis。NPC 与独立伤害用 @ROLL {"label":"岗哨察�
 已锁定骰点与旧断点的 locked_ruling 必须沿用。最终完成段最后独占一行输出
 @DIRECTIVES {"summary":"内部摘要","elapsed_seconds":6,"time_reason":"公开耗时说明","state_directives":[],"visual_key":null,"memory_note":"客观进展"}
 耗时取实际完成的行动，等待至遭遇计入等待，战斗按轮计时；time_reason 限 300 字。
-硬状态指令逐项列明资源、金钱、物证、俘虏、地点、背包等实际变化，无变化填 []。重要事件完成才按升级模式
-记录 pending_level_ups +1 与公开 milestone_reason，或累计 xp 奖励。不要直接提升职业等级。"""
+硬状态指令逐项列明主角及所有随行队友的资源（HP、法术位、圣疗池、职业次数等）、状态、金钱、物证、俘虏、地点、背包等实际变化，无变化填 []。重要事件完成才按升级模式
+为主角与参与事件的随行同行者记录 pending_level_ups +1 与公开 milestone_reason，或累计 xp 奖励。不要直接提升职业等级。"""
 STRICT_CANON = """严格模组派：世界书和既有线索未预写组织印记、据点门牌或未知人物真名时，只写本地可见物态、
 账目性质与未署名暗记，严禁编造新专有名词坐实幕后真凶、雇主或派系。隐蔽查验或消痕未明确带走证物时，
 默认就地查看记录后放回原处复位。"""
@@ -1871,17 +1883,24 @@ quest_updates 的 previous 精确匹配已有任务，replacement 为剩余问�
 clue_updates 精确复制旧 previous_title 与 previous_text；只填写剩余问题及确认事实，完全解决时 title、text 均填空。
 新增独立线索的两个 previous 字段均填空，新 title 和 text 均须填写。
 现场有实质变化时 scene_description 填更新后的当前现场（最多 1200 字），保留仍有效的信息，否则填空。
-若正文确认队友离队、留守、分头行动或重新汇合，使用 party_updates 按原 id 同步
-party[index].accompanying（离开为 false，恢复同行为 true）、当前 status 和 location。
-随队移动时 location 填空；留守时填写实际地点。仅处理本轮实际改变的队友，
-public_quote 须指认本人或出自本人发言。计划和转述不算变动，无变动时返回空数组。
+若本轮正文公开确认某位尚未在 state.party 中的具名友方角色正式加入队伍同行，或已在队伍中与主角结伴移动、共同探索、并肩作战
+（排除仅在原地提供线索/委托的线人、店主、官员或敌俘），使用 party_joins 归档入队（已有 NPC 沿用原 id，通常沿用当前 name，若同时公开真名则按下述更名规则填写，
+填写当前 role、status 及获确认的 description/appearance/notes，未知填空，public_quote 摘录本人发言或指认其随队同行的原文）；无新入队者返回 []。
+对已在 state.party 中的同行者（party[1:]），凡本轮公开确认以下任一变化，均使用 party_updates 按原 id 同步：
+1）离队、留守、分头行动或重新汇合（离开时 accompanying 为 false 并填写实际 location；随队同行时 accompanying 为 true 且 location 填空）；
+2）同行者当前 status 变化（如当前行动、站位职责、伤势或状态改变），或其档案字段 attitude、description、appearance、notes 有新公开进展（如新达成的约定、揭晓的身世或态度转变）。
+3）已入队者首次公开真名，name 填真名，否则填空；仅更名时沿用当前 accompanying 和 location。
+未变动的档案字段填空字符串以保留原值；更新 description、appearance、notes 时填写保留仍有效旧信息的完整新内容。
+public_quote 须逐字摘录本人气泡或包含其全名/无歧义简称的原文。计划和转述不算变动，无变动时返回空数组。
 map_positions 每轮列出本轮结束时仍在当前小地点的完整在场名单。结合 current_map_positions、队友状态、
 现场俘虏和敌人及本轮正文判断。保留仍在场且未移动的人物及其原站位 label。已离开、被押走、返回别处
 或仅被提及的人物一律省略；现场确实无人时才返回 []。使用公开档案、现场名单或本轮新增 NPC 的准确
 id 和 name、阵营 self/ally/enemy/neutral，以及可据图定位的简短 label（如“吧台外侧”）；未知站位填空。
 elapsed_seconds 是从本轮开始起的总耗时。非战斗中，正文跨度与初估明显不同时可给出校准后的非负整数和
 非空公开 time_reason（最多 300 字）；否则返回 null 和空字符串。战斗沿用规则计时。
-对人物进展使用 npcs。已有 NPC 原样复制 state.npcs 中的 id 和 name，使用本人气泡或正文直接提到
+对人物进展使用 npcs。已有 NPC 或现场人物更名必须保持原 id；通常沿用当前 name。本人公开自报姓名、或正文明确指认旧称呼与真名为同一人时，
+把真名填入 name。更名的 public_quote 须包含完整新名及自我介绍或新旧称呼的明确联系；私密资料、猜测、单纯提及他人或气泡标题均不足以更名。
+此规则同样适用于 party_joins 与 party_updates。其他人物更新使用本人气泡或正文直接提到
 其姓名或无歧义简称的摘录作为依据。新登场人物如有发言，使用其气泡的 speaker_id 和 name。
 未发言时优先用 scene_cast 中的稳定 id 和 name，且摘录必须明确指认本人。全新人物未发言
 且不在 scene_cast 时，摘录必须包含公开全名，使用简短且未占用的英文 id。不要给只被提及
@@ -1893,7 +1912,7 @@ npcs 严禁新增同名条目或更新队友。只填写本轮获确认且公开
 若已有的人物、势力和地点档案重复记载同一次送客、禁入或对外接待，而本轮公开约定改变了该情况，
 同时检查这些关联档案，更新与新约定矛盾的旧描述并保留仍有效的事实。把约定限定于实际当事人、
 地点和事项，勿由掌事人的个人表态推断整个势力的信任或声望等级变化。
-更新时原样复制已有 title 或 name，填写需要改变的字段并保留其中仍有效的内容。只有当前公开确认的
+更新世界或势力条目时原样复制已有 title 或 name，填写需要改变的字段并保留其中仍有效的内容。只有当前公开确认的
 事实属于全新条目时才可使用新标题或新名称；新世界条目必须填写 text，新势力必须填写 description。
 档案不是逐回合实录。若正文只确认个人陈述，保留其陈述者，不要把陈述中的说法当作事实。
 所有档案更新均须满足上面的公开摘录要求，摘录必须支持每个填写的字段。无变化的更新列表返回空数组。
@@ -1903,8 +1922,8 @@ npcs 严禁新增同名条目或更新队友。只填写本轮获确认且公开
         resolution = context.get("resolution", {})
         archive_state = {"quests": state["quests"]}
         for key, fields in (
-            ("party", ("id", "name", "location", "status", "accompanying")),
-            ("npcs", ("id", "name", "role", "location", "attitude", "description", "appearance", "notes")),
+            ("party", ("id", "name", "former_names", "role", "location", "status", "accompanying", "attitude", "description", "appearance", "notes")),
+            ("npcs", ("id", "name", "former_names", "role", "location", "attitude", "description", "appearance", "notes")),
             ("clues", ("title", "text")),
             ("world", ("title", "text")),
             ("factions", ("name", "attitude", "description")),

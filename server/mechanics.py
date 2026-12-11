@@ -3,6 +3,7 @@ import json
 import re
 from copy import deepcopy
 
+from .character_identity import actor_ids, scene_cast
 from .game_clock import MAX_ELAPSED_SECONDS, MAX_TIME_REASON, advance_time
 from .progression import has_class_template
 
@@ -395,6 +396,14 @@ def apply_mechanics(state, resolution, *, fresh=False, allow_legacy_level_edits=
     check_progression_caps(edited, changed, report)
     if errors:
         raise MechanicsOutputError(errors, resolution)
+    # Roster replacements can change initiative and HP. Existing identities are
+    # renamed separately after the archive verifies the public narration.
+    known = {key: actor["name"] for actor in [*scene_cast(state), *state.get("npcs", []), *state["party"]]
+             if actor.get("name") and not actor.get("hidden") and actor.get("public") is not False
+             for key in actor_ids(actor)}
+    for row in scene_cast(edited):
+        if (key := row.get("id", "").lower()) in known:
+            row["name"] = known[key]
     return edited
 
 

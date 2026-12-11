@@ -6,6 +6,10 @@ from contextlib import aclosing, nullcontext
 from copy import deepcopy
 
 from .agent_config import role_config
+from .character_identity import (
+    actor_ids, current_token_profiles, name_variants, normalize_role, other_names, public_names, rename_actor, scene_cast,
+    supports_rename, update_profile,
+)
 from .dice import roll
 from .game_clock import CLOCK, MAX_ELAPSED_SECONDS, MAX_TIME_REASON, advance_time
 from .maps import build_map_view, merge_map_positions
@@ -69,7 +73,7 @@ def supported_updates(changes, kind, bubbles):
             yield update
 
 
-def merge_soft_state(state, changes, bubbles):
+def merge_soft_state(state, changes, bubbles, *, library=None):
     description = changes.get("scene_description")
     if isinstance(description, str) and description.strip() and len(description) <= 1200:
         state["scene"]["description"] = description.strip()
@@ -120,6 +124,7 @@ def merge_soft_state(state, changes, bubbles):
             state.setdefault("clues", []).append(clue)
 
     merge_npc_profiles(state, supported_updates(changes, "npcs", bubbles), bubbles)
+    merge_party_joins(state, supported_updates(changes, "party_joins", bubbles), bubbles, library=library)
     for kind, key, required, fields in (
         ("world", "title", "text", ("text",)),
         ("factions", "name", "description", ("attitude", "description")),
@@ -136,19 +141,43 @@ def merge_soft_state(state, changes, bubbles):
             elif not matches and values.get(required):
                 state.setdefault(kind, []).append({key: label, **values})
 
-    members = {member["id"]: member for member in state.get("party", [])[1:]}
+    party = state.get("party", [])
+    members = {}
+    for member in party[1:]:
+        members[member["id"]] = member
+        members[member["id"].lower()] = member
+        for former_id in member.get("former_ids", ()):
+            members.setdefault(former_id, member)
+            members.setdefault(former_id.lower(), member)
     for update in supported_updates(changes, "party_updates", bubbles):
-        member = members.get(update.get("id"))
+        raw_id = update.get("id")
+        member = members.get(raw_id) or (members.get(raw_id.strip().lower()) if isinstance(raw_id, str) else None)
         accompanying = update.get("accompanying")
-        status, location = update.get("status"), update.get("location")
-        if (member is None or type(accompanying) is not bool
-                or not all(isinstance(text, str) and len(text) <= 4000 for text in (status, location))
-                or not status.strip()):
+        status = update.get("status", "")
+        location = update.get("location", "")
+        extra = archive_fields(update, ("attitude", "description", "appearance", "notes"))
+        name = (update.get("name") or "").strip()
+        if member is None:
             continue
         quote = update["public_quote"]
-        if any(quote in bubble["text"] and (bubble.get("speaker_id") == member["id"] or member["name"] in quote)
-               for bubble in bubbles):
-            member.update(accompanying=accompanying, status=status.strip(), location=location.strip())
+        if name and name != member["name"]:
+            if not supports_rename(state, member, name, quote, bubbles):
+                continue
+            rename_actor(state, member, name)
+        if (type(accompanying) is not bool
+                or not all(isinstance(text, str) and len(text) <= 4000 for text in (status, location))
+                or (not status.strip() and not extra)):
+            continue
+        member_ids = actor_ids(member)
+        aliases = {part for old in public_names(member) for part in name_variants(old)} - other_names(state, member)
+        if any(quote in bubble["text"] and (
+            (bubble.get("speaker_id") or "").lower() in member_ids
+            or any(alias in quote for alias in aliases)
+        ) for bubble in bubbles):
+            patched = {"accompanying": accompanying, "location": location.strip(), **extra}
+            if status.strip():
+                patched["status"] = status.strip()
+            member.update(patched)
 
     merge_map_positions(state, changes.get("map_positions"))
 
@@ -158,16 +187,96 @@ def archive_fields(update, fields):
             if isinstance(value := update.get(key), str) and value.strip()}
 
 
-def npc_names(name):
-    return {name, *(part.strip() for part in name.split("·") if len(part.strip()) > 1)}
+def merge_party_joins(state, updates, bubbles, *, library=None):
+    party = state.setdefault("party", [])
+    npcs = state.get("npcs", [])
+    scene = state.get("scene", {})
+    present = [*scene.get("prisoners", []), *scene.get("enemies", [])]
+    reserved = {"dm", "player", "pc"}
+    for update in updates:
+        raw_id = (update.get("id") or "").strip().lower()
+        name = (update.get("name") or "").strip()
+        if not name or raw_id in reserved:
+            continue
+        if raw_id and not SPEAKER_ID.fullmatch(raw_id):
+            continue
+        existing_party_ids = {
+            cid.lower() for member in party
+            for cid in (member.get("id", ""), *member.get("former_ids", ())) if cid
+        }
+        if (raw_id and raw_id in existing_party_ids) or any(m.get("name", "").strip() == name for m in party):
+            continue
+        if any(raw_id and row.get("id", "").lower() == raw_id for row in present):
+            continue
+        matches = [row for row in npcs if (raw_id and row.get("id", "").lower() == raw_id)
+                   or name in public_names(row)]
+        if len(matches) > 1:
+            continue
+        npc = matches[0] if matches else None
+        if npc and raw_id and raw_id != npc["id"].lower():
+            continue
+        if npc and name in npc.get("former_names", ()):
+            name = npc["name"]
+        target_id = raw_id or (npc or {}).get("id", "").strip().lower()
+        if not target_id or not SPEAKER_ID.fullmatch(target_id) or target_id in reserved:
+            continue
+        prior = npc or next(
+            (row for row in [*scene_cast(state), *current_token_profiles(state)]
+             if row.get("id", "").lower() == target_id and row.get("name")), None)
+        if prior is None:
+            prior = next(({"id": target_id, "name": bubble["name"]} for bubble in bubbles
+                          if bubble.get("speaker_id", "").lower() == target_id and bubble.get("name")), None)
+        target = prior or {"id": target_id, "name": name}
+        occupied = other_names(state, target)
+        if name in occupied:
+            continue
+        aliases = {part for old in [name, *public_names(target)] for part in name_variants(old)} - occupied
+        quote = update["public_quote"].strip()
+        if target["name"] != name and not supports_rename(state, target, name, quote, bubbles):
+            continue
+        identified = any(
+            quote in bubble["text"] and (
+                (bubble.get("speaker_id") or "").lower() == target_id
+                or any(alias in quote for alias in aliases)
+            )
+            for bubble in bubbles
+        )
+        if not identified:
+            continue
+        fields = archive_fields(update, ("role", "status", "description", "appearance", "notes"))
+        if library is not None:
+            try:
+                actor = library.promote_companion(state, npc_id=target_id, name=name, fields=fields)
+            except (FileExistsError, FileNotFoundError, ValueError):
+                continue
+        else:
+            if npc is not None:
+                base = deepcopy(npc)
+                state["npcs"] = [row for row in state.get("npcs", []) if row is not npc]
+            else:
+                base = {"id": target_id, "name": name}
+            update_profile(base, fields)
+            rename_actor(state, base, name)
+            base["accompanying"] = True
+            base["location"] = ""
+            base["status"] = fields.get("status") or base.get("status") or "随队同行"
+            party.append(base)
+            actor = base
+        if prior and prior["name"] != name and prior["name"] not in actor.get("former_names", ()):
+            actor.setdefault("former_names", []).append(prior["name"])
+            rename_actor(state, actor, name)
+        npcs = state.get("npcs", [])
 
 
 def merge_npc_profiles(state, updates, bubbles):
     npcs = state["npcs"]
     party = state["party"]
-    scene = state.get("scene", {})
-    present = [*scene.get("prisoners", []), *scene.get("enemies", [])]
-    protected = {character["id"].lower() for character in party} | {"dm", "player", "pc"}
+    present = [*scene_cast(state), *current_token_profiles(state)]
+    protected = (
+        {character["id"].lower() for character in party}
+        | {fid.lower() for character in party for fid in character.get("former_ids", ())}
+        | {"dm", "player", "pc"}
+    )
     for update in updates:
         npc_id = update.get("id", "").strip().lower()
         if not SPEAKER_ID.fullmatch(npc_id) or npc_id in protected:
@@ -176,18 +285,27 @@ def merge_npc_profiles(state, updates, bubbles):
         matches = [npc for npc in npcs if npc["id"].lower() == npc_id]
         if len(matches) > 1:
             continue
-        if matches and matches[0]["name"] != name:
-            continue
         if not name:
             continue
 
         fields = archive_fields(update, ("role", "location", "attitude", "description", "appearance", "notes"))
         public_quote = update["public_quote"].strip()
         speakers = [bubble for bubble in bubbles if bubble["speaker_id"] == npc_id]
-        others = [actor["name"] for actor in party + npcs + present
-                  if actor.get("id", "").lower() != npc_id and actor.get("name")]
-        aliases = npc_names(name).difference(alias for other in others for alias in npc_names(other))
+        occupied = other_names(state, {"id": npc_id})
+        aliases = name_variants(name) - occupied
+        encounter = [row for row in present if row.get("id", "").lower() == npc_id and row.get("name")]
+        existing = matches or encounter
+        if existing and existing[0]["name"] != name:
+            if not supports_rename(state, existing[0], name, public_quote, bubbles):
+                continue
+            profile = existing[0] if matches else {"id": npc_id, "name": existing[0]["name"]}
+            rename_actor(state, profile, name)
+            update_profile(profile, fields)
+            if not matches:
+                npcs.append(profile)
+            continue
         if matches:
+            aliases = {part for old in public_names(matches[0]) for part in name_variants(old)} - occupied
             identified = any(
                 public_quote in bubble["text"] and (
                     bubble["speaker_id"] == npc_id or any(alias in public_quote for alias in aliases)
@@ -195,12 +313,10 @@ def merge_npc_profiles(state, updates, bubbles):
                 for bubble in bubbles
             )
             if identified:
-                matches[0].update(fields)
+                update_profile(matches[0], fields)
             continue
 
-        existing_name = any(name.casefold() in {alias.casefold() for alias in npc_names(other)}
-                            for other in others)
-        if existing_name:
+        if name.casefold() in {alias.casefold() for alias in occupied}:
             continue
         if any(bubble["speaker_id"] != npc_id and bubble["name"] == name for bubble in bubbles):
             continue
@@ -213,7 +329,9 @@ def merge_npc_profiles(state, updates, bubbles):
             evidence_names = aliases if known else {name}
             identified = any(alias in public_quote for alias in evidence_names)
         if identified and fields:
-            npcs.append({"id": npc_id, "name": name, **fields})
+            profile = {"id": npc_id, "name": name, **fields}
+            normalize_role(profile)
+            npcs.append(profile)
 
 
 def default_directives(state):
@@ -250,7 +368,7 @@ def retain_character_edits(latest, state):
             continue
         new_reason = actor.get("milestone_reason")
         for key in before.keys() | member.keys():
-            if key in {"accompanying", "location", "status"} or member.get(key) == before.get(key):
+            if key in {"name", "former_names", "accompanying", "location", "status", "attitude", "description", "appearance", "notes"} or member.get(key) == before.get(key):
                 continue
             if key not in member:
                 actor.pop(key, None)
@@ -270,11 +388,12 @@ def retain_character_edits(latest, state):
 
 
 class Engine:
-    def __init__(self, store, private, runner, media_factory, mode):
+    def __init__(self, store, private, runner, media_factory, mode, *, library=None):
         self.store = store
         self.private = private
         self.runner = runner
         self.mode = mode
+        self.library = library
         self.phase_messages = PHASES.copy()
         self.clients = set()
         self.worker = None
@@ -704,7 +823,7 @@ class Engine:
                 context["resolution"] = job["resolution"]
                 context["rolls"] = job["rolls"]
                 changes = await self.runner.reconcile(ruled, context, action, bubbles)
-                merge_soft_state(post_state, changes, bubbles)
+                merge_soft_state(post_state, changes, bubbles, library=self.library)
                 resolution = job["resolution"]
                 if "elapsed_seconds" in resolution and "time_reason" in resolution:
                     timing = {"elapsed_seconds": resolution["elapsed_seconds"], "reason": resolution["time_reason"],
@@ -753,7 +872,7 @@ class Engine:
 
         self.live_bubbles = []
         snapshot = self.snapshot()
-        self.emit("state_patch", state=post_state, map=snapshot["map"])
+        self.emit("state_patch", state=post_state, map=snapshot["map"], progression=snapshot["progression"])
         self.emit("turn_saved", turn_id=job["id"], turn=snapshot["turns"][-1], **snapshot)
         self.emit("phase_status", phase="idle", message=PHASES["idle"])
         if is_ic:
@@ -783,9 +902,15 @@ class Engine:
         return self.live_bubbles
 
     async def narrate_segment(self, job, state, context, action):
-        aliases = {item["name"]: item["id"] for item in state["party"] + state["npcs"]}
+        cast = [actor for actor in [*state["party"], *state["npcs"], *scene_cast(state)] if actor.get("id")]
+        owners = {}
+        for actor in cast:
+            for name in public_names(actor):
+                owners.setdefault(name, set()).add(actor["id"])
+        aliases = {name: next(iter(ids)) for name, ids in owners.items() if len(ids) == 1}
         parser = ScriptParser(
             aliases, player=next(iter(state["party"]), None), start_index=len(self.live_bubbles),
+            speaker_ids={key for actor in cast for key in actor_ids(actor)},
             waterdeep=self.private.get("campaign_id", "waterdeep-tidebell") == "waterdeep-tidebell",
         )
         rounds = job.get("narration_roll_rounds", 0)
@@ -859,7 +984,13 @@ class Engine:
         kind = event.pop("type")
         if kind == "bubble_start":
             speaker = event["speaker_id"].lower()
-            character = next((item for item in state["party"] + state["npcs"] if item["id"] == speaker), None)
+            character = next(
+                (item for item in [*state["party"], *state["npcs"], *scene_cast(state)]
+                 if item.get("name") and speaker in actor_ids(item)),
+                None,
+            )
+            if character:
+                speaker = character["id"]
             name = character["name"] if character else event["speaker_name"]
             event.update(speaker_id=speaker, name=name, speaker_name=name)
             self.live_bubbles.append({"bubble_id": event["bubble_id"], "speaker_id": speaker, "name": name, "text": ""})

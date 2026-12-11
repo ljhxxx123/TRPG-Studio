@@ -1,5 +1,6 @@
 import {useEffect, useRef, useState, type ReactNode} from "react";
 import {ArrowLeft, ArrowUp, BookOpen, Dices} from "lucide-react";
+import {featSelection, filterFeats, type CatalogFeat, type FeatDraft, type FeatSubmission, type LearnedFeat} from "./featSelection";
 
 export type Ability = "STR" | "DEX" | "CON" | "INT" | "WIS" | "CHA";
 export const abilityNames: Record<Ability, string> = {STR: "力量", DEX: "敏捷", CON: "体质", INT: "智力", WIS: "感知", CHA: "魅力"};
@@ -31,6 +32,7 @@ export type Progression = ExperienceProgression & SpellChoices & {
   preparation_limit?: number | null; preparation_formula?: string; preparation_options?: ProgressionSpell[];
   spellcasting_mode?: "known" | "spellbook" | "prepared" | "none";
   spell_list_source?: SpellListSource | null;
+  feat_options?: CatalogFeat[]; feat_list_source?: {id: string; name: string; total_feats: number};
   subclass_previews?: Record<string, SpellChoices & Pick<Progression, "features" | "new_cantrip_count" | "new_spell_count" | "max_spell_level" | "next_spell_slots" | "next_resources">>;
 };
 export type ProgressionProjection = Progression | (ExperienceProgression & {xp_only: true; can_level_up: false});
@@ -38,13 +40,14 @@ export type ProgressionProjection = Progression | (ExperienceProgression & {xp_o
 type Person = SpellSlots & {
   id: string; name: string; role?: string; level?: number; hp?: number; max_hp?: number; proficiency_bonus?: number;
   hit_die_type?: string; hit_dice?: number; max_hit_dice?: number; subclass?: string;
+  feats?: LearnedFeat[];
   attributes?: Partial<Record<Ability, number>>; knownSpells: string[]; existingSpellNames: string[]; prepared_spells?: string[];
 };
 type SpellSubmission = Pick<ProgressionSpell, "name" | "level" | "ritual" | "casting_time" | "range" | "summary">
   & {from_catalog?: true};
 type LevelUp = {
   type: "level_up_character"; character_id: string; expected_level: number; hp_mode: "fixed" | "roll";
-  ability_increases?: Partial<Record<Ability, number>>; feat?: {name: string; summary: string}; subclass?: string;
+  ability_increases?: Partial<Record<Ability, number>>; feat?: FeatSubmission; subclass?: string;
   custom_features?: Array<{name: string; summary: string}>; expertise?: string[];
   new_cantrips: SpellSubmission[]; new_spells: SpellSubmission[];
   replace_spell?: {old: string; new: SpellSubmission};
@@ -282,6 +285,54 @@ function SpellPicker({slot, spell, sourceId, isReserved, change}: {
   </fieldset>;
 }
 
+function FeatPicker({options, source, draft, choice, change}: {
+  options: CatalogFeat[]; source: Progression["feat_list_source"]; draft?: FeatDraft;
+  choice: ReturnType<typeof featSelection>; change: (value?: FeatDraft) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const {entry, catalogMode, eligible, ability, duplicate} = choice;
+  const visible = filterFeats(options, query);
+  const custom = draft?.kind === "custom" ? draft : {kind: "custom" as const, name: "", summary: ""};
+  function clear() {setQuery(""); change(catalogMode ? undefined : {kind: "custom", name: "", summary: ""});}
+  return <fieldset className="spell-picker"><legend>专长</legend>
+    {source && <p className="hint">当前规则书：{source.name} · {source.total_feats} 项专长</p>}
+    <div className="progression-choices" aria-label="专长输入方式">
+      <button type="button" aria-pressed={catalogMode} disabled={!options.length} onClick={() => {if (!catalogMode) change();}}>从规则书选择</button>
+      <button type="button" aria-pressed={!catalogMode} onClick={() => {
+        if (catalogMode) change({kind: "custom", name: entry?.name ?? "", summary: entry?.summary ?? ""});
+      }}>自定义编辑</button>
+      {(draft || query) && <button type="button" onClick={clear}>清空</button>}
+    </div>
+    {catalogMode ? <>
+      <label>搜索专长<input type="search" placeholder="名称、别名、前置条件或效果" value={query} onChange={event => setQuery(event.target.value)}/></label>
+      <label>规则书专长<select value={entry?.name ?? ""} onChange={event => {
+        change(event.target.value ? {kind: "catalog", name: event.target.value, sourceId: source?.id} : undefined);
+      }}><option value="">请选择专长</option>
+        {(entry && !visible.includes(entry) ? [entry, ...visible] : visible).map(feat =>
+          <option key={feat.name} value={feat.name} disabled={feat.owned}>{feat.name}{feat.owned && " · 已拥有"}</option>)}
+      </select></label>
+      {!visible.length && <p className="hint" role="status">没有符合搜索条件的专长。</p>}
+      {entry && <div className="spell-picker-summary"><strong>{entry.name}</strong>
+        {!!entry.aliases?.length && <small>别名：{entry.aliases.join("、")}</small>}
+        {entry.prerequisite && <p>前置条件（请自行核对）：{entry.prerequisite}</p>}
+        <p>{entry.summary}</p>
+        <small>{entry.ability_options?.length ? "属性 +1 随升级结算，其他效果记入角色卡。" : "效果将记入角色卡，供游戏中使用。"}</small>
+        {!!entry.ability_options?.length && <label>专长属性 +1<select value={ability ?? ""} disabled={!eligible.length}
+          onChange={event => change({kind: "catalog", name: entry.name, sourceId: source?.id, ability: event.target.value as Ability})}>
+          <option value="">{eligible.length ? "选择属性" : "可选属性均已达到上限 20"}</option>
+          {eligible.map(code => <option key={code} value={code}>{abilityNames[code]}</option>)}
+        </select></label>}
+      </div>}
+    </> : <>
+      {!options.length && <p className="hint">当前规则书没有预设专长，可在下方填写。</p>}
+      <label>专长名称<input value={custom.name} maxLength={80} onChange={event => change({...custom, name: event.target.value})}/></label>
+      <label>专长效果<textarea rows={3} value={custom.summary} maxLength={500} onChange={event => change({...custom, summary: event.target.value})}/></label>
+      <small>自定义效果按文字记录，属性值需另行处理。</small>
+      {duplicate && <p className="hint" role="alert">角色已拥有该专长。</p>}
+    </>}
+  </fieldset>;
+}
+
 function AbilitySelect({label, selected, changed, disabled}: {
   label: string; selected: Ability | ""; changed: (value: Ability | "") => void; disabled: (ability: Ability) => boolean;
 }) {
@@ -295,7 +346,7 @@ export function LevelUpForm({person, info: baseInfo, submit, request, unavailabl
   const [asiMode, setAsiMode] = useState<"single" | "split" | "feat">("single");
   const [first, setFirst] = useState<Ability | "">("");
   const [second, setSecond] = useState<Ability | "">("");
-  const [feat, setFeat] = useState({name: "", summary: ""});
+  const [feat, setFeat] = useState<FeatDraft>();
   const [subclass, setSubclass] = useState("");
   const [customFeatures, changeCustomFeatures] = useState<Array<{name: string; summary: string}>>([]);
   const [expertise, setExpertise] = useState<string[]>([]);
@@ -337,7 +388,9 @@ export function LevelUpForm({person, info: baseInfo, submit, request, unavailabl
   if (info.asi && asiMode !== "feat" && first) abilityIncreases[first] = increase;
   if (info.asi && asiMode === "split" && second && second !== first) abilityIncreases[second] = 1;
   const fits = (ability: Ability, points: number) => (person.attributes?.[ability] ?? 10) + points <= 20;
-  const asiValid = !info.asi || (asiMode === "feat" ? !!feat.name.trim() && !!feat.summary.trim()
+  const featOptions = info.feat_options ?? [];
+  const choice = featSelection(featOptions, info.feat_list_source?.id, feat, person.attributes ?? {}, person.feats);
+  const asiValid = !info.asi || (asiMode === "feat" ? !!choice.submission
     : !!first && fits(first, increase) && (asiMode !== "split" || (!!second && second !== first && fits(second, 1))));
   const newCantrips = collect(cantripSlots);
   const newSpells = collect([...learnedSlots, ...secretSlots]);
@@ -369,7 +422,7 @@ export function LevelUpForm({person, info: baseInfo, submit, request, unavailabl
       if (!valid || blocked || request?.status === "pending" || person.level == null) return;
       submit({type: "level_up_character", character_id: person.id, expected_level: person.level, hp_mode: mode,
         ability_increases: Object.keys(abilityIncreases).length ? abilityIncreases : undefined,
-        feat: info.asi && asiMode === "feat" ? {name: feat.name.trim(), summary: feat.summary.trim()} : undefined,
+        feat: info.asi && asiMode === "feat" ? choice.submission : undefined,
         subclass: subclass.trim() || undefined,
         custom_features: customFeatures.filter(feature => feature.name.trim()).map(feature => ({name: feature.name.trim(), summary: feature.summary.trim()})),
         expertise: expertise.length ? expertise : undefined, new_cantrips: newCantrips, new_spells: newSpells,
@@ -380,7 +433,8 @@ export function LevelUpForm({person, info: baseInfo, submit, request, unavailabl
     }}>
       <div className="progression-scroll">
         <section className="progression-block"><h3>升级预览</h3>
-          <LevelPreview person={person} info={info} mode={mode} conIncrease={abilityIncreases.CON ?? 0} resourceValues={resourceValues}/>
+          <LevelPreview person={person} info={info} mode={mode}
+            conIncrease={info.asi && asiMode === "feat" && choice.ability === "CON" ? 1 : abilityIncreases.CON ?? 0} resourceValues={resourceValues}/>
           <div className="progression-choices" aria-label="生命值增长方式">
             <button type="button" aria-pressed={mode === "fixed"} onClick={() => setMode("fixed")}>平均值 {info.fixed_hp}</button>
             <button type="button" aria-pressed={mode === "roll"} onClick={() => setMode("roll")}><Dices size={15}/>掷骰{mode === "roll" ? ` · ${info.rolled_hp}` : ""}</button>
@@ -391,10 +445,8 @@ export function LevelUpForm({person, info: baseInfo, submit, request, unavailabl
             {([["single", "一项 +2"], ["split", "两项各 +1"], ["feat", "选择专长"]] as const).map(([value, label]) =>
               <button type="button" key={value} aria-pressed={asiMode === value} onClick={() => {setAsiMode(value); setFirst(""); setSecond("");}}>{label}</button>)}
           </div>
-          {asiMode === "feat" ? <div className="progression-fields">
-            <label>专长名称<input value={feat.name} maxLength={80} onChange={event => setFeat({...feat, name: event.target.value})}/></label>
-            <label>专长效果<textarea rows={2} value={feat.summary} maxLength={500} onChange={event => setFeat({...feat, summary: event.target.value})}/></label>
-          </div> : <div className="progression-fields">
+          {asiMode === "feat" ? <FeatPicker key={info.feat_list_source?.id} options={featOptions} source={info.feat_list_source}
+            draft={feat} choice={choice} change={setFeat}/> : <div className="progression-fields">
             <AbilitySelect label={`第一项属性 +${increase}`} selected={first} changed={setFirst} disabled={ability => ability === second && asiMode === "split" || !fits(ability, increase)}/>
             {asiMode === "split" && <AbilitySelect label="第二项属性 +1" selected={second} changed={setSecond} disabled={ability => ability === first || !fits(ability, 1)}/>}
           </div>}
